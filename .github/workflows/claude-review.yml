@@ -38,6 +38,9 @@ jobs:
             why it matters, and a suggested fix. Skip formatting nitpicks. If nothing is
             wrong, say so briefly. Never print secret values if you encounter any;
             just flag the file and line.
+            Post your result to the PR: use `gh pr comment ${{ github.event.pull_request.number }} --body "..."`
+            for one summary comment (always post it, even if the answer is "no issues found"),
+            and use the inline comment tool for line-specific findings.
           claude_args: |
             --max-turns 10
             --allowedTools "Read,Grep,Glob,Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr comment:*),mcp__github_inline_comment__create_inline_comment"
