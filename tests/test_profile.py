@@ -1,8 +1,52 @@
-from concerts.profile import FOLLOW_BONUS, compute_profile, normalize_name, top_artists_by_weight
+from datetime import timedelta
+
+import httpx
+import pytest
+
+from concerts import profile as prof
+from concerts import spotify
+from concerts.profile import (FOLLOW_BONUS, compute_profile, normalize_name,
+                              refresh_profile, top_artists_by_weight)
+
+
+class FakeSession:
+    def __init__(self):
+        self.commits = 0
+
+    def commit(self):
+        self.commits += 1
+
+
+class FakeUser:
+    def __init__(self, profile=None, age=None):
+        self.refresh_token_enc = "x"
+        self.profile_json = profile
+        self.profile_updated_at = prof._utcnow() - age if age is not None else None
+
+
+@pytest.fixture
+def spotify_calls(monkeypatch):
+    calls = {"n": 0, "fail": False}
+
+    def top(token, term, limit):
+        calls["n"] += 1
+        if calls["fail"]:
+            raise httpx.HTTPError("429")
+        return [{"id": "a", "name": "A"}]
+
+    monkeypatch.setattr(prof, "access_token_for", lambda u: "tok")
+    monkeypatch.setattr(spotify, "top_artists", top)
+    monkeypatch.setattr(spotify, "followed_artists", lambda t: [])
+    return calls
 
 
 def A(i, name, genres=()):
     return {"id": i, "name": name, "genres": list(genres)}
+
+
+def test_normalize_name_keeps_with_in_band_names():
+    assert normalize_name("Dance with the Dead") == "dance with the dead"
+    assert normalize_name("Man with a Mission") == "man with a mission"
 
 
 def test_normalize_name():
@@ -48,3 +92,60 @@ def test_missing_genres_are_tolerated():
 def test_empty_inputs():
     p = compute_profile({}, [])
     assert p == {"artists": {}, "genres": {}, "has_genres": False}
+
+
+def test_followed_artists_pages_with_after_cursor(monkeypatch):
+    pages = [
+        {"artists": {"items": [{"id": "1"}, {"id": "2"}], "cursors": {"after": "2"}}},
+        {"artists": {"items": [{"id": "3"}], "cursors": {"after": None}}},
+    ]
+    seen = []
+
+    def fake_get(token, path, **params):
+        seen.append(params.get("after"))
+        return pages[len(seen) - 1]
+
+    monkeypatch.setattr(spotify, "get", fake_get)
+    assert [a["id"] for a in spotify.followed_artists("t")] == ["1", "2", "3"]
+    assert seen == [None, "2"]
+
+
+def test_refresh_builds_and_caches_when_empty(spotify_calls):
+    s, u = FakeSession(), FakeUser()
+    p = refresh_profile(s, u)
+    assert "a" in p["artists"] and s.commits == 1 and u.profile_updated_at is not None
+    assert spotify_calls["n"] == 3  # one per time range
+
+
+def test_fresh_cache_skips_spotify(spotify_calls):
+    u = FakeUser(profile={"artists": {}}, age=timedelta(days=1))
+    assert refresh_profile(FakeSession(), u) is u.profile_json
+    assert spotify_calls["n"] == 0
+
+
+def test_stale_cache_rebuilds(spotify_calls):
+    u = FakeUser(profile={"artists": {}}, age=timedelta(days=8))
+    refresh_profile(FakeSession(), u)
+    assert spotify_calls["n"] == 3
+
+
+def test_force_is_rate_limited_but_works_after_interval(spotify_calls):
+    u = FakeUser(profile={"artists": {}}, age=timedelta(minutes=1))
+    refresh_profile(FakeSession(), u, force=True)
+    assert spotify_calls["n"] == 0  # too soon
+    u.profile_updated_at = prof._utcnow() - timedelta(minutes=10)
+    refresh_profile(FakeSession(), u, force=True)
+    assert spotify_calls["n"] == 3
+
+
+def test_spotify_error_falls_back_to_stale_profile(spotify_calls):
+    spotify_calls["fail"] = True
+    stale = {"artists": {"old": {}}}
+    u = FakeUser(profile=stale, age=timedelta(days=8))
+    assert refresh_profile(FakeSession(), u) is stale
+
+
+def test_spotify_error_without_cache_raises(spotify_calls):
+    spotify_calls["fail"] = True
+    with pytest.raises(httpx.HTTPError):
+        refresh_profile(FakeSession(), FakeUser())

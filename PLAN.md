@@ -30,6 +30,8 @@ Phase 1 skeleton is in `src/concerts/` (config, db schema, security, Spotify OAu
 - Fetch top artists (short, medium, long term), followed artists, recent plays.
 - Build profile: weighted artist list plus genre counts. Cache 7 days.
 
+**Finding (live run, 2026-12-16):** Spotify returned no `genres` for any artist. Genre data must come from another source (MusicBrainz tags need no key; Last.fm tags are better but need a free key). Add an enrichment step before Phase 5. Phase 2 tolerates missing genres (`has_genres` flag).
+
 ## Phase 3: Events scout
 - Query events API by location and radius, next 90 days, music only.
 - Normalize artist names (lowercase, strip "feat.", punctuation).

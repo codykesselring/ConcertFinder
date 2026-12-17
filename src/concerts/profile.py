@@ -6,7 +6,10 @@ caches the result on the user row. No LLM is used here.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+
+import httpx
+from sqlalchemy.orm import Session
 
 from . import spotify
 from .db import User
@@ -16,12 +19,22 @@ from .security import decrypt
 TERM_WEIGHTS = {"short_term": 3.0, "medium_term": 2.0, "long_term": 1.0}
 FOLLOW_BONUS = 0.5
 CACHE_TTL = timedelta(days=7)
+MIN_FORCE_INTERVAL = timedelta(minutes=5)  # limits how often "Refresh now" can hit Spotify
+
+
+def _utcnow() -> datetime:
+    """Naive UTC, matching the naive DateTime columns."""
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 def normalize_name(name: str) -> str:
-    """Lowercase, strip accents-free punctuation and 'feat.' tails, for matching across APIs."""
+    """Lowercase and strip punctuation and 'feat.' tails, for matching across APIs.
+
+    Only feat/ft/featuring is treated as a credit separator. 'with' is NOT, because it
+    appears in real band names ("Dance with the Dead", "Man with a Mission").
+    """
     n = name.lower()
-    n = re.split(r"\s+(?:feat\.?|ft\.?|featuring|with)\s+", n)[0]
+    n = re.split(r"\s+(?:feat\.?|ft\.?|featuring)\s+", n)[0]
     n = n.replace("&", " and ")
     n = re.sub(r"[^a-z0-9\s]", "", n)
     return re.sub(r"\s+", " ", n).strip()
@@ -72,17 +85,27 @@ def access_token_for(user: User) -> str:
     return spotify.refresh_access_token(decrypt(user.refresh_token_enc))["access_token"]
 
 
-def refresh_profile(session, user: User, force: bool = False) -> dict:
-    """Return the user's cached profile, rebuilding it if missing or older than CACHE_TTL."""
-    fresh = (user.profile_json and user.profile_updated_at
-             and datetime.utcnow() - user.profile_updated_at < CACHE_TTL)
-    if fresh and not force:
-        return user.profile_json
-    token = access_token_for(user)
-    top = {t: spotify.top_artists(token, t, 50) for t in TERM_WEIGHTS}
-    followed = spotify.followed_artists(token)
+def refresh_profile(session: Session, user: User, force: bool = False) -> dict:
+    """Return the user's profile, rebuilding it if missing, stale, or forced.
+
+    If Spotify errors and a cached profile exists, the stale profile is returned instead of
+    failing. `force` is rate-limited to once per MIN_FORCE_INTERVAL.
+    """
+    cached = user.profile_json
+    age = _utcnow() - user.profile_updated_at if user.profile_updated_at else None
+    if cached and age is not None:
+        if age < MIN_FORCE_INTERVAL or (age < CACHE_TTL and not force):
+            return cached
+    try:
+        token = access_token_for(user)
+        top = {t: spotify.top_artists(token, t, 50) for t in TERM_WEIGHTS}
+        followed = spotify.followed_artists(token)
+    except httpx.HTTPError:
+        if cached:
+            return cached  # e.g. a 429; keep serving the last good profile
+        raise
     user.profile_json = compute_profile(top, followed)
-    user.profile_updated_at = datetime.utcnow()
+    user.profile_updated_at = _utcnow()
     session.commit()
     return user.profile_json
 
