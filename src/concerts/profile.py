@@ -22,6 +22,10 @@ CACHE_TTL = timedelta(days=7)
 MIN_FORCE_INTERVAL = timedelta(minutes=5)  # limits how often "Refresh now" can hit Spotify
 
 
+# user id -> earliest time we may call Spotify again after a failure (per process, in memory).
+_retry_after: dict[int, datetime] = {}
+
+
 def _utcnow() -> datetime:
     """Naive UTC, matching the naive DateTime columns."""
     return datetime.now(UTC).replace(tzinfo=None)
@@ -92,9 +96,13 @@ def refresh_profile(session: Session, user: User, force: bool = False) -> dict:
     failing. `force` is rate-limited to once per MIN_FORCE_INTERVAL.
     """
     cached = user.profile_json
-    age = _utcnow() - user.profile_updated_at if user.profile_updated_at else None
+    now = _utcnow()
+    age = now - user.profile_updated_at if user.profile_updated_at else None
     if cached and age is not None:
         if age < MIN_FORCE_INTERVAL or (age < CACHE_TTL and not force):
+            return cached
+        # Spotify failed recently: don't retry on every page load.
+        if _retry_after.get(user.id, now) > now:
             return cached
     try:
         token = access_token_for(user)
@@ -102,8 +110,10 @@ def refresh_profile(session: Session, user: User, force: bool = False) -> dict:
         followed = spotify.followed_artists(token)
     except httpx.HTTPError:
         if cached:
+            _retry_after[user.id] = now + MIN_FORCE_INTERVAL
             return cached  # e.g. a 429; keep serving the last good profile
         raise
+    _retry_after.pop(user.id, None)
     user.profile_json = compute_profile(top, followed)
     user.profile_updated_at = _utcnow()
     session.commit()

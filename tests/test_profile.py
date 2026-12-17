@@ -1,4 +1,4 @@
-from datetime import timedelta
+﻿from datetime import timedelta
 
 import httpx
 import pytest
@@ -19,6 +19,7 @@ class FakeSession:
 
 class FakeUser:
     def __init__(self, profile=None, age=None):
+        self.id = id(self)
         self.refresh_token_enc = "x"
         self.profile_json = profile
         self.profile_updated_at = prof._utcnow() - age if age is not None else None
@@ -149,3 +150,16 @@ def test_spotify_error_without_cache_raises(spotify_calls):
     spotify_calls["fail"] = True
     with pytest.raises(httpx.HTTPError):
         refresh_profile(FakeSession(), FakeUser())
+
+
+def test_failed_refresh_is_throttled(spotify_calls):
+    spotify_calls["fail"] = True
+    u = FakeUser(profile={"artists": {}}, age=timedelta(days=8))
+    refresh_profile(FakeSession(), u)
+    first = spotify_calls["n"]
+    assert first >= 1
+    refresh_profile(FakeSession(), u)  # immediately again: must not hit Spotify
+    assert spotify_calls["n"] == first
+    prof._retry_after[u.id] = prof._utcnow() - timedelta(seconds=1)  # window elapsed
+    refresh_profile(FakeSession(), u)
+    assert spotify_calls["n"] > first
