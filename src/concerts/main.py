@@ -7,7 +7,8 @@ from starlette.middleware.sessions import SessionMiddleware
 from . import spotify
 from .config import settings
 from .db import SessionLocal, User, init_db
-from .security import decrypt, encrypt
+from .profile import refresh_profile, top_artists_by_weight
+from .security import encrypt
 
 app = FastAPI(title="Local Concert Discovery")
 app.add_middleware(SessionMiddleware, secret_key=settings.session_secret, https_only=False)
@@ -61,14 +62,21 @@ def dashboard(request: Request, session=Depends(db)):
     if not user:
         return RedirectResponse("/")
     try:
-        access = spotify.refresh_access_token(decrypt(user.refresh_token_enc))["access_token"]
-        artists = spotify.top_artists(access, limit=10)
+        profile = refresh_profile(session, user, force=request.query_params.get("refresh") == "1")
     except Exception as e:  # surface the failure instead of a blank page
         return HTMLResponse(f"<h1>Hi {escape(user.display_name or '')}</h1>"
                             f"<p>Spotify call failed: {escape(str(e))}</p>", status_code=502)
-    items = "".join(
-        f"<li>{escape(a['name'])} <small>({escape(', '.join(a.get('genres', [])[:3]))})</small></li>"
-        for a in artists)
+    artists = "".join(
+        f"<li>{escape(a['name'])}{' (following)' if a['followed'] else ''} "
+        f"<small>{escape(', '.join(a['genres'][:3]))}</small></li>"
+        for a in top_artists_by_weight(profile, 10))
+    genres = "".join(
+        f"<li>{escape(g)} <small>{w:.1f}</small></li>" for g, w in list(profile["genres"].items())[:10])
+    genre_note = "" if profile["has_genres"] else (
+        "<p><em>Spotify returned no genre data, so genre-based matching will rely on other sources.</em></p>")
     return (f"<h1>Hi {escape(user.display_name or '')}</h1>"
-            f"<h2>Your top artists</h2><ol>{items}</ol>"
+            f"<h2>Your top artists</h2><ol>{artists}</ol>"
+            f"<h2>Your top genres</h2><ol>{genres}</ol>{genre_note}"
+            f"<p><small>{len(profile['artists'])} artists in profile. "
+            f'<a href="/dashboard?refresh=1">Refresh now</a></small></p>'
             "<p>Alerts and suggestions will appear here.</p>")
