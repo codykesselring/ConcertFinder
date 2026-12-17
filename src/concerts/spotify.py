@@ -55,3 +55,19 @@ def get(access_token: str, path: str, **params) -> dict:
 
 def top_artists(access_token: str, time_range: str = "medium_term", limit: int = 50) -> list[dict]:
     return get(access_token, "/me/top/artists", time_range=time_range, limit=limit)["items"]
+
+
+def followed_artists(access_token: str, max_artists: int = 200) -> list[dict]:
+    """Artists the user follows, paged with the `after` cursor."""
+    out: list[dict] = []
+    after: str | None = None
+    while len(out) < max_artists:
+        params = {"type": "artist", "limit": 50}
+        if after:
+            params["after"] = after
+        page = get(access_token, "/me/following", **params)["artists"]
+        out.extend(page["items"])
+        after = (page.get("cursors") or {}).get("after")
+        if not after or not page["items"]:
+            break
+    return out[:max_artists]
