@@ -1,0 +1,11 @@
+.env
+*.db
+__pycache__/
+.venv/
+.pytest_cache/
+*.log
+server.pid
+client_id_secret.txt
+*secret*.txt
+*.pem
+*.key

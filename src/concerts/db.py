@@ -1,0 +1,80 @@
+"""Multi-user schema. SQLite for local dev, Postgres in production (set DATABASE_URL)."""
+from datetime import datetime
+
+from sqlalchemy import (JSON, DateTime, Float, ForeignKey, Integer, String,
+                        Text, UniqueConstraint, create_engine)
+from sqlalchemy.orm import (DeclarativeBase, Mapped, mapped_column, relationship,
+                            sessionmaker)
+
+from .config import settings
+
+engine = create_engine(settings.database_url, future=True)
+SessionLocal = sessionmaker(engine, expire_on_commit=False)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    spotify_id: Mapped[str] = mapped_column(String(64), unique=True)
+    display_name: Mapped[str | None] = mapped_column(String(128))
+    # Refresh token is stored encrypted (Fernet). Never log it.
+    refresh_token_enc: Mapped[str | None] = mapped_column(Text)
+    lat: Mapped[float] = mapped_column(Float, default=settings.default_lat)
+    lon: Mapped[float] = mapped_column(Float, default=settings.default_lon)
+    radius_miles: Mapped[int] = mapped_column(Integer, default=settings.default_radius_miles)
+    lookahead_days: Mapped[int] = mapped_column(Integer, default=settings.lookahead_days)
+    profile_json: Mapped[dict | None] = mapped_column(JSON)
+    profile_updated_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    notifications: Mapped[list["Notification"]] = relationship(back_populates="user")
+
+
+class Event(Base):
+    """Shared across users: one row per real-world show."""
+    __tablename__ = "events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source: Mapped[str] = mapped_column(String(32))          # e.g. ticketmaster
+    source_id: Mapped[str] = mapped_column(String(64))
+    artist_name: Mapped[str] = mapped_column(String(256))
+    artist_norm: Mapped[str] = mapped_column(String(256), index=True)
+    venue: Mapped[str | None] = mapped_column(String(256))
+    city: Mapped[str | None] = mapped_column(String(128))
+    lat: Mapped[float | None] = mapped_column(Float)
+    lon: Mapped[float | None] = mapped_column(Float)
+    starts_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    url: Mapped[str | None] = mapped_column(Text)
+    __table_args__ = (UniqueConstraint("source", "source_id"),)
+
+
+class Notification(Base):
+    """Web inbox item. kind: 'followed_artist' | 'discovery'."""
+    __tablename__ = "notifications"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    event_id: Mapped[int] = mapped_column(ForeignKey("events.id"))
+    kind: Mapped[str] = mapped_column(String(24))
+    score: Mapped[float | None] = mapped_column(Float)       # discovery fit 0-10
+    reason: Mapped[str | None] = mapped_column(Text)         # LLM one-liner
+    feedback: Mapped[str | None] = mapped_column(String(16)) # 'liked' | 'rejected'
+    read_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    user: Mapped[User] = relationship(back_populates="notifications")
+    event: Mapped[Event] = relationship()
+    __table_args__ = (UniqueConstraint("user_id", "event_id", "kind"),)  # no duplicate alerts
+
+
+class PlaylistRun(Base):
+    __tablename__ = "playlist_runs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    spotify_playlist_id: Mapped[str] = mapped_column(String(64))
+    url: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+def init_db() -> None:
+    Base.metadata.create_all(engine)
