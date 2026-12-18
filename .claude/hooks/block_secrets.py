@@ -4,7 +4,9 @@
 Claude Code runs this before every Bash/PowerShell command and passes the tool call as JSON on
 stdin. Exit code 2 blocks the command and shows stderr to the agent; exit 0 lets it through.
 It reads only what it needs, never prints a secret value (only the file and the rule that
-matched), and fails closed: if it cannot inspect the repository, it blocks the commit/push.
+matched), and fails closed for commits/pushes: if it cannot inspect the repository, it blocks.
+A payload it cannot parse, or any other command, is allowed so unrelated tools are never broken.
+Known limit: this guards git commit/push; it cannot stop other ways of exfiltrating a file.
 
 Because the hook runs *before* the command, `git add -A; git commit` in one command has not
 staged anything yet. So a commit scans the whole working tree against HEAD (staged, unstaged and
@@ -28,14 +30,22 @@ GitFn = Callable[[list[str]], tuple[int, str]]
 # Files that must never be committed, matched on the path and on the file name.
 FORBIDDEN_NAME_GLOBS = [
     ".env",
-    ".env.local",
+    ".env.*",  # .env.production, .env.dev ... (.env.example is allowed, see below)
     "*.db",
     "*.sqlite",
     "*.pem",
     "*.key",
-    "*secret*.txt",
+    "*.pfx",
+    "*.p12",
+    # credential-looking data files; *.py/*.md are deliberately excluded (block_secrets.py is code)
+    *[
+        f"*{word}*.{ext}"
+        for word in ("secret", "credential")
+        for ext in ("txt", "json", "yaml", "yml", "toml", "ini")
+    ],
     "*.local.md",
 ]
+ALLOWED_NAMES = {".env.example", ".env.sample", ".env.template"}
 FORBIDDEN_DIR_PREFIXES = [".venv/"]
 
 # Well-known credential shapes. (rule name, pattern)
@@ -77,6 +87,8 @@ def forbidden_paths(paths: list[str]) -> list[str]:
     for p in paths:
         norm = p.replace("\\", "/")
         name = norm.rsplit("/", 1)[-1]
+        if name in ALLOWED_NAMES:
+            continue
         if any(norm.startswith(d) or f"/{d}" in norm for d in FORBIDDEN_DIR_PREFIXES) or any(
             fnmatch.fnmatch(name, g) for g in FORBIDDEN_NAME_GLOBS
         ):
@@ -156,12 +168,11 @@ def collect(
 
     if kind == "push":
         code, base = git(["merge-base", "origin/main", "HEAD"])
-        if code == 0 and base.strip():
-            code, diff = git(["diff", "-U0", "--no-color", base.strip(), "HEAD"])
-            _, names = git(["diff", "--name-only", base.strip(), "HEAD"])
-        else:  # no origin/main known: fall back to the latest commit
-            code, diff = git(["show", "-U0", "--no-color", "--format=", "HEAD"])
-            _, names = git(["show", "--name-only", "--format=", "HEAD"])
+        if code != 0 or not base.strip():
+            # Scanning only the latest commit would miss secrets in earlier commits of the push.
+            return [], [], "could not find the merge-base with origin/main (try `git fetch origin`)"
+        code, diff = git(["diff", "-U0", "--no-color", base.strip(), "HEAD"])
+        _, names = git(["diff", "--name-only", base.strip(), "HEAD"])
         if code != 0:
             return [], [], "could not compute the outgoing diff"
         return [n for n in names.splitlines() if n], added_lines(diff), None
@@ -224,7 +235,9 @@ def main(
         if kind is None:
             return 0
 
-    reasons = evaluate(kind, git, read, load_env_secrets(Path(".env")))
+    code, top = git(["rev-parse", "--show-toplevel"])
+    root = Path(top.strip()) if code == 0 and top.strip() else Path(".")
+    reasons = evaluate(kind, git, read, load_env_secrets(root / ".env"))
     if not reasons:
         if "--scan" in argv:
             print("No secrets found.")

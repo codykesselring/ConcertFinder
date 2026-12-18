@@ -83,10 +83,11 @@ def test_untracked_file_is_scanned_for_add_and_commit_in_one_command():
 
 def test_exact_value_from_env_file_is_caught(tmp_path):
     env = tmp_path / ".env"
-    env.write_text("JAMBASE_API_KEY=0123456789abcdef0123\nDEBUG=true\nSHORT_TOKEN=abc\n")
+    value = "Zq" + "9xK2mPw7" + "Lr4Tn8Vb"  # built at runtime so no literal credential sits in the repo
+    env.write_text(f"JAMBASE_API_KEY={value}\nDEBUG=true\nSHORT_TOKEN=abc\n")
     secrets = hook.load_env_secrets(env)
-    assert secrets == ["0123456789abcdef0123"]  # short values are ignored
-    git = fake_git(diff=diff_adding("n.md", "the key is 0123456789abcdef0123"), names="n.md\n")
+    assert secrets == [value]  # short values are ignored
+    git = fake_git(diff=diff_adding("n.md", f"the key is {value}"), names="n.md\n")
     assert hook.evaluate("commit", git, lambda p: None, secrets)
 
 
@@ -103,6 +104,31 @@ def test_push_checks_the_outgoing_diff():
 def test_fails_closed_when_git_is_unavailable():
     reasons = hook.evaluate("commit", fake_git(fail=True), lambda p: None, [])
     assert reasons and "Blocking to be safe" in reasons[0]
+
+
+def test_env_variants_and_credential_files_are_forbidden_but_examples_and_code_are_not():
+    bad = [".env.production", "cfg/.env.dev", "client_secret.json", "secrets.yaml", "x.pfx", "a.p12"]
+    ok = [".env.example", "src/block_secrets.py", "tests/test_block_secrets.py", "PLAN.md"]
+    assert hook.forbidden_paths(bad + ok) == bad
+
+
+def test_push_without_a_merge_base_is_blocked_rather_than_scanning_only_the_last_commit():
+    def git(args):
+        return (1, "") if args[:1] == ["merge-base"] else (0, "true")
+
+    reasons = hook.evaluate("push", git, lambda p: None, [])
+    assert reasons and "merge-base" in reasons[0]
+
+
+def test_scan_flag_reports_clean_tree(capsys):
+    git = fake_git(diff=diff_adding("a.py", "x = 1"), names="a.py\n")
+    assert hook.main(["--scan"], "", git=git, read=lambda p: None) == 0
+    assert "No secrets found" in capsys.readouterr().out
+
+
+def test_scan_flag_blocks_when_a_secret_is_present(capsys):
+    git = fake_git(diff=diff_adding("a.py", f'k = "{FAKE_KEY}"'), names="a.py\n")
+    assert hook.main(["--scan"], "", git=git, read=lambda p: None) == 2
 
 
 def test_force_add_is_always_blocked():
