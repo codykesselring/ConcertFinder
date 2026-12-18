@@ -1,0 +1,109 @@
+import importlib.util
+import json
+from pathlib import Path
+
+SPEC = importlib.util.spec_from_file_location(
+    "block_secrets", Path(__file__).parent.parent / ".claude" / "hooks" / "block_secrets.py"
+)
+hook = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(hook)
+
+FAKE_KEY = "sk-ant-" + "a1B2c3D4e5F6g7H8i9J0k1L2"  # built at runtime so this file holds no literal key
+
+
+def fake_git(diff="", names="", untracked="", fail=False):
+    def git(args):
+        if fail:
+            return 1, ""
+        if args[:1] == ["rev-parse"]:
+            return 0, "true"
+        if args[:1] == ["diff"] and "--name-only" in args:
+            return 0, names
+        if args[:1] == ["diff"]:
+            return 0, diff
+        if args[:1] == ["ls-files"]:
+            return 0, untracked
+        if args[:1] == ["merge-base"]:
+            return 0, "abc123"
+        return 0, ""
+
+    return git
+
+
+def diff_adding(file, line):
+    return f"+++ b/{file}\n@@ -0,0 +1 @@\n+{line}\n"
+
+
+def payload(cmd):
+    return json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}})
+
+
+def test_only_commit_push_and_force_add_are_gated():
+    assert hook.command_kind("git commit -m x") == "commit"
+    assert hook.command_kind("git add -A; git commit -m x") == "commit"
+    assert hook.command_kind("git push origin branch") == "push"
+    assert hook.command_kind("git add -f .env") == "force-add"
+    assert hook.command_kind("git status") is None
+    assert hook.command_kind("pytest -q") is None
+    assert hook.command_kind('echo "do not git commit"') == "commit"  # errs on the side of checking
+
+
+def test_unrelated_command_is_allowed_without_touching_git():
+    assert hook.main([], payload("ls"), git=fake_git(fail=True)) == 0
+
+
+def test_garbage_stdin_does_not_block():
+    assert hook.main([], "not json", git=fake_git()) == 0
+
+
+def test_clean_commit_is_allowed():
+    git = fake_git(diff=diff_adding("a.py", "x = 1"), names="a.py\n")
+    assert hook.main([], payload("git commit -m x"), git=git, read=lambda p: None) == 0
+
+
+def test_api_key_in_diff_blocks_and_value_is_never_printed(capsys):
+    git = fake_git(diff=diff_adding("a.py", f'key = "{FAKE_KEY}"'), names="a.py\n")
+    assert hook.main([], payload("git commit -m x"), git=git, read=lambda p: None) == 2
+    err = capsys.readouterr().err
+    assert "a.py" in err and "anthropic-api-key" in err and FAKE_KEY not in err
+
+
+def test_forbidden_files_block():
+    git = fake_git(names=".env\nsrc/ok.py\ndata/concerts.db\n")
+    reasons = hook.evaluate("commit", git, lambda p: None, [])
+    assert any(".env" in r for r in reasons) and any("concerts.db" in r for r in reasons)
+    assert not any("ok.py" in r for r in reasons)
+
+
+def test_untracked_file_is_scanned_for_add_and_commit_in_one_command():
+    git = fake_git(untracked="new_secret_holder.py\n")
+    reasons = hook.evaluate("commit", git, lambda p: f'token = "{FAKE_KEY}"', [])
+    assert any("new_secret_holder.py" in r for r in reasons)
+
+
+def test_exact_value_from_env_file_is_caught(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("JAMBASE_API_KEY=0123456789abcdef0123\nDEBUG=true\nSHORT_TOKEN=abc\n")
+    secrets = hook.load_env_secrets(env)
+    assert secrets == ["0123456789abcdef0123"]  # short values are ignored
+    git = fake_git(diff=diff_adding("n.md", "the key is 0123456789abcdef0123"), names="n.md\n")
+    assert hook.evaluate("commit", git, lambda p: None, secrets)
+
+
+def test_placeholders_in_examples_are_not_flagged():
+    line = 'api_key = "your-api-key-goes-here-1234567890abcdef"'
+    assert hook.scan_lines([(".env.example", line)], []) == []
+
+
+def test_push_checks_the_outgoing_diff():
+    git = fake_git(diff=diff_adding("a.py", f'k = "{FAKE_KEY}"'), names="a.py\n")
+    assert hook.evaluate("push", git, lambda p: None, [])
+
+
+def test_fails_closed_when_git_is_unavailable():
+    reasons = hook.evaluate("commit", fake_git(fail=True), lambda p: None, [])
+    assert reasons and "Blocking to be safe" in reasons[0]
+
+
+def test_force_add_is_always_blocked():
+    assert hook.main([], payload("git add -f .env"), git=fake_git()) == 2

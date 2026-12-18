@@ -1,6 +1,6 @@
 # Status log (last updated 2026-12-17)
 
-Resume point: **JamBase works live, events are synced, and alerts are on the dashboard.** `python -m concerts.sync` pulled 914 Seattle concerts (10 calls; trial quota 1,000 calls through 2027-01-01) and the first real alerts matched. JamBase also returns genre tags for every performer. Next: E2 (Claude Code tooling), then genre enrichment for the user's own artists (MusicBrainz) and the discovery agent. SeatGeek approval is still pending as an optional second source.
+Resume point: **JamBase works live, events are synced, and alerts are on the dashboard.** `python -m concerts.sync` pulled 914 Seattle concerts (10 calls; trial quota 1,000 calls through 2027-01-01) and the first real alerts matched. JamBase also returns genre tags for every performer. E2 (Claude Code tooling: secret-blocking hook, `/pre-pr`, scoped permissions) is done. Next: genre enrichment for the user's own artists (MusicBrainz) and the discovery agent. SeatGeek approval is still pending as an optional second source.
 
 Verified live: `eventType=concerts`, event/performer/venue/offer field names, paging (`totalPages`), `/v3/quota`. Unverified: whether performers carry an `x-isHeadliner` flag (the code falls back to API order).
 
