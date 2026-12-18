@@ -95,6 +95,6 @@ def test_errors_are_clean_and_never_contain_the_prompt():
 
 
 def test_missing_binary_is_reported(monkeypatch):
-    monkeypatch.setattr("concerts.llm.shutil.which", lambda name: None)
+    monkeypatch.setattr("concerts.llm.find_claude", lambda: None)
     with pytest.raises(LlmError, match="not found"):
         ClaudeCliClient().complete_json("s", "u", {})

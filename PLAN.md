@@ -31,7 +31,7 @@ Current state and resume notes live in `STATUS.md`.
 | 4 | Alerts: match events to listening, dashboard section, JamBase attribution | Done (exact-name matching; real alerts found). Scheduling the sync is Phase 7 |
 | 2b | Genre enrichment: JamBase performer genres + Wikidata (free, no key, 40 artists per query), MusicBrainz opt-in; cached in `artist_genres`; `python -m concerts.genres` | Done. 56 of 89 artists, 79% of listening weight, covered in one run. MusicBrainz proved too throttled to rely on; Last.fm skipped (signup friction) |
 | 2c | Top tracks and recent plays into the profile | Before 5 (optional) |
-| 5 | Discovery agent (the LLM stage) with the standards below | In progress: steps 1 (candidates), 2 (LLM runner), 3 (evals) and 4 (dashboard section + feedback) done; weekly scheduling next; see Phase 5 |
+| 5 | Discovery agent (the LLM stage) with the standards below | In progress: steps 1-5 built (candidates, LLM runner, evals, dashboard + feedback, weekly job); the Task Scheduler entry is installed by the owner with `scripts/install_weekly_task.ps1`; see Phase 5 |
 | 6 | Playlist builder | After 5 |
 | 7 | Orchestration, scheduling, feedback loop | Last |
 
@@ -95,7 +95,7 @@ Standards: versioned prompts in `prompts/`; no tools for the model and untrusted
 
 Where it runs: weekly on the owner's machine via Windows Task Scheduler (`claude -p`, subscription login, run-when-missed enabled), local SQLite. A hosted Postgres is possible later (needs Alembic first) and would let the batch move to GitHub Actions with the existing OAuth token. Open assumption: scheduled headless use fits the plan's terms and usage limits; verify before relying on it.
 
-Build order, one PR each: (1) candidates, done; (2) LLM runner (`python -m concerts.discover`), prompt, validation, fallback, injection tests, done (live dry run: 48 candidates to 10 picks, about 6.8k tokens in, 5.6 s); (3) evals, done: `python -m concerts.evals` (offline) and `--live` (13 golden cases incl. 3 injection cases; first live run 13/13 after fixing two over-strict cases of mine); (4) dashboard "Suggested shows" section with thumbs up/down (rejected hidden, signal kept), done; (5) `python -m concerts.weekly` orchestrator (sync, genres, alerts, discovery) plus Task Scheduler setup.
+Build order, one PR each: (1) candidates, done; (2) LLM runner (`python -m concerts.discover`), prompt, validation, fallback, injection tests, done (live dry run: 48 candidates to 10 picks, about 6.8k tokens in, 5.6 s); (3) evals, done: `python -m concerts.evals` (offline) and `--live` (13 golden cases incl. 3 injection cases; first live run 13/13 after fixing two over-strict cases of mine); (4) dashboard "Suggested shows" section with thumbs up/down (rejected hidden, signal kept), done; (5) `python -m concerts.weekly` orchestrator (profiles, sync, genres, alerts, discover; each stage isolated, lock file, log + status JSON in `logs/`), done, plus `scripts/install_weekly_task.ps1` (weekly, only while logged on, so the Claude login is available and no Windows password is stored).
 
 ### Phase 6: Playlist builder
 Resolve chosen artists via Spotify search, fetch top tracks (verify the endpoint is still available), create or update one private playlist per month, 2-3 tracks per artist, log in `playlist_runs`. Honors `--dry-run`.
