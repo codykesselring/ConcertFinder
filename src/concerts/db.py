@@ -73,11 +73,12 @@ class EventPerformer(Base):
     name: Mapped[str] = mapped_column(String(256))
     norm: Mapped[str] = mapped_column(String(256), index=True)  # profile.normalize_name
     is_headliner: Mapped[bool] = mapped_column(Boolean, default=False)
+    genres: Mapped[list | None] = mapped_column(JSON)  # provider genre tags, e.g. ["punk"]
     event: Mapped[Event] = relationship(back_populates="performers")
 
 
 class Notification(Base):
-    """Web inbox item. kind: 'followed_artist' | 'discovery'."""
+    """Web inbox item. kind: 'listening_match' (artist you listen to is playing) | 'discovery'."""
 
     __tablename__ = "notifications"
     id: Mapped[int] = mapped_column(primary_key=True)

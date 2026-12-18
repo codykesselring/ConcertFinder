@@ -1,20 +1,11 @@
 from datetime import datetime
 
 import pytest
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import Session
+from sqlalchemy import select
 
-from concerts.db import Base, Event, EventPerformer
+from concerts.db import Event, EventPerformer
 from concerts.events.base import RawEvent
 from concerts.events.store import upsert_events
-
-
-@pytest.fixture
-def session():
-    engine = create_engine("sqlite://")
-    Base.metadata.create_all(engine)
-    with Session(engine) as s:
-        yield s
 
 
 def ev(sid="jambase:1", performers=("Headliner", "Opener"), venue="Venue"):

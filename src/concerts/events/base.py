@@ -20,6 +20,8 @@ class RawEvent:
     lat: float | None = None
     lon: float | None = None
     url: str | None = None  # ticket link, exactly as returned (do not modify)
+    # performer name -> genre tags, when the provider supplies them (JamBase does)
+    performer_genres: dict[str, list[str]] = field(default_factory=dict)
 
 
 class EventProvider(Protocol):

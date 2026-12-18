@@ -7,10 +7,12 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import spotify
+from .alerts import refresh_alerts, upcoming_alerts
 from .config import settings
 from .db import SessionLocal, User, init_db
 from .profile import refresh_profile, top_artists_by_weight
 from .security import encrypt
+from .views import render_alerts
 
 log = logging.getLogger(__name__)
 
@@ -115,11 +117,19 @@ def dashboard(request: Request, session=Depends(db)):
             "so genre-based matching will rely on other sources.</em></p>"
         )
     )
+    try:  # DB-only matching against already-synced events; a failure must not hide the profile
+        refresh_alerts(session, user, profile)
+        shows = render_alerts(upcoming_alerts(session, user))
+    except Exception:
+        log.exception("alert matching failed")
+        session.rollback()
+        shows = "<p><em>Could not load show alerts right now.</em></p>"
     return (
         f"<h1>Hi {escape(user.display_name or '')}</h1>"
+        f"<h2>Shows near you from artists you listen to</h2>{shows}"
         f"<h2>Your top artists</h2><ol>{artists}</ol>"
         f"<h2>Your top genres</h2><ol>{genres}</ol>{genre_note}"
         f"<p><small>{len(profile['artists'])} artists in profile. "
         f'<a href="/dashboard?refresh=1">Refresh now</a></small></p>'
-        "<p>Alerts and suggestions will appear here.</p>"
+        "<p>Suggestions for new artists will appear here.</p>"
     )
