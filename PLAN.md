@@ -29,7 +29,8 @@ Current state and resume notes live in `STATUS.md`.
 | E2 | Claude Code tooling: hooks, slash command, scoped permissions | Done (secret-blocking PreToolUse hook, `/pre-pr`, deny rules for secret files) |
 | 3b | Live JamBase check (single call), verify fields and `eventType` | Done: `eventType=concerts` works, all fields parse |
 | 4 | Alerts: match events to listening, dashboard section, JamBase attribution | Done (exact-name matching; real alerts found). Scheduling the sync is Phase 7 |
-| 2b | Top tracks and recent plays into the profile; genre enrichment | Before 5 |
+| 2b | Genre enrichment: JamBase performer genres + MusicBrainz tags, cached in `artist_genres`, `python -m concerts.genres` | Done. MusicBrainz throttles anonymous clients (about 7 lookups per burst), so the cache fills over several runs; the weekly batch job will keep topping it up |
+| 2c | Top tracks and recent plays into the profile | Before 5 (optional) |
 | 5 | Discovery agent (the LLM stage) with the standards below | After 4 and 2b |
 | 6 | Playlist builder | After 5 |
 | 7 | Orchestration, scheduling, feedback loop | Last |

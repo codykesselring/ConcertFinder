@@ -10,6 +10,7 @@ from . import spotify
 from .alerts import refresh_alerts, upcoming_alerts
 from .config import settings
 from .db import SessionLocal, User, init_db
+from .genres import with_genres
 from .profile import refresh_profile, top_artists_by_weight
 from .security import encrypt
 from .views import render_alerts
@@ -113,6 +114,11 @@ def dashboard(request: Request, session=Depends(db)):
             f"<h1>Hi {escape(user.display_name or '')}</h1><p>Spotify call failed: {escape(str(e))}</p>",
             status_code=502,
         )
+    try:  # cached genres only, never a network call; a cache problem must not blank the dashboard
+        profile = with_genres(session, profile)
+    except Exception:
+        log.exception("genre cache read failed")
+        session.rollback()
     artists = "".join(
         f"<li>{escape(a['name'])}{' (following)' if a['followed'] else ''} "
         f"<small>{escape(', '.join(a['genres'][:3]))}</small></li>"

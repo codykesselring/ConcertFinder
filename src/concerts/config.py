@@ -15,6 +15,9 @@ class Settings(BaseSettings):
 
     jambase_api_key: str = ""
     jambase_user_agent: str = "ConcertFinder/0.1 (personal, non-commercial)"
+    # MusicBrainz throttles generic user agents hard. Their guidelines ask for contact info, e.g.
+    # "ConcertFinder/0.1 ( you@example.com )". Set MUSICBRAINZ_USER_AGENT in .env if you want that.
+    musicbrainz_user_agent: str = "ConcertFinder/0.1 (personal, non-commercial)"
     ticketmaster_api_key: str = ""
     lastfm_api_key: str = ""
     anthropic_api_key: str = ""

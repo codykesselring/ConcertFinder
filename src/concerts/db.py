@@ -77,6 +77,24 @@ class EventPerformer(Base):
     event: Mapped[Event] = relationship(back_populates="performers")
 
 
+class ArtistGenre(Base):
+    """Shared cache of genres per normalized artist name (not user-specific).
+
+    status: 'matched' (genres usable), 'no_match' (no confident hit), 'ambiguous' (several
+    different artists share the name, so we refuse to guess).
+    """
+
+    __tablename__ = "artist_genres"
+
+    norm: Mapped[str] = mapped_column(String(300), primary_key=True)
+    name: Mapped[str] = mapped_column(String(300))
+    genres: Mapped[list] = mapped_column(JSON, default=list)
+    source: Mapped[str] = mapped_column(String(20))  # 'jambase' | 'musicbrainz'
+    status: Mapped[str] = mapped_column(String(12), default="matched")
+    mbid: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
 class Notification(Base):
     """Web inbox item. kind: 'listening_match' (artist you listen to is playing) | 'discovery'."""
 
