@@ -25,6 +25,12 @@ def _start_of_today(now: datetime) -> datetime:
     return datetime.combine(now.date(), time.min)
 
 
+def lookahead_window(user: User, now: datetime) -> tuple[datetime, datetime]:
+    """[start of today, midnight after the last lookahead day): that last day is fully included."""
+    start = _start_of_today(now)
+    return start, start + timedelta(days=user.lookahead_days + 1)
+
+
 def find_matches(
     session: Session, user: User, profile: dict, *, now: datetime | None = None
 ) -> dict[int, tuple[float, str]]:
@@ -39,9 +45,7 @@ def find_matches(
         if norm and (norm not in by_norm or artist["weight"] > by_norm[norm]["weight"]):
             by_norm[norm] = artist
 
-    start = _start_of_today(now)
-    # Exclusive bound at the midnight AFTER the last lookahead day, so that day is fully included.
-    end = start + timedelta(days=user.lookahead_days + 1)
+    start, end = lookahead_window(user, now)
     norms = list(by_norm)
     matches: dict[int, tuple[float, str]] = {}
     for i in range(0, len(norms), _CHUNK):
