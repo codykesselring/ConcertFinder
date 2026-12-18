@@ -35,9 +35,14 @@ def session_secret() -> str:
     return secrets.token_urlsafe(48)
 
 
+def session_options() -> dict:
+    """Session middleware settings. Cookies are HTTPS-only everywhere except local dev,
+    which runs over plain http://127.0.0.1."""
+    return {"secret_key": session_secret(), "https_only": not is_dev()}
+
+
 app = FastAPI(title="Local Concert Discovery")
-# Secure (HTTPS-only) cookies everywhere except local dev, which runs over plain http://127.0.0.1.
-app.add_middleware(SessionMiddleware, secret_key=session_secret(), https_only=not is_dev())
+app.add_middleware(SessionMiddleware, **session_options())
 
 
 @app.on_event("startup")

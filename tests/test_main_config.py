@@ -30,6 +30,6 @@ def test_deployment_without_secret_fails_at_startup(monkeypatch):
 
 def test_cookies_are_https_only_outside_dev(monkeypatch):
     use(monkeypatch, secret="x", database_url="postgresql://db/app")
-    assert main.is_dev() is False
+    assert main.session_options() == {"secret_key": "x", "https_only": True}
     use(monkeypatch, secret="x", database_url="sqlite:///./concerts.db")
-    assert main.is_dev() is True
+    assert main.session_options() == {"secret_key": "x", "https_only": False}
