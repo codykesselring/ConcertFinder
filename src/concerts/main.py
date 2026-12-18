@@ -15,16 +15,29 @@ from .security import encrypt
 log = logging.getLogger(__name__)
 
 
+def is_dev() -> bool:
+    """Local development = a SQLite database. Anything else is treated as a real deployment."""
+    return settings.database_url.startswith("sqlite")
+
+
 def session_secret() -> str:
-    """The configured cookie-signing key, or a random per-process one (logins reset on restart)."""
+    """The configured cookie-signing key.
+
+    In local dev only, a missing key falls back to a random per-process one (logins reset on
+    restart). In a real deployment a missing key is a startup error: a random key differs per
+    worker and would break the OAuth state check at random.
+    """
     if settings.session_secret:
         return settings.session_secret
+    if not is_dev():
+        raise RuntimeError("SESSION_SECRET must be set when not running against SQLite (local dev)")
     log.warning("SESSION_SECRET is not set; using a random key. Sessions will not survive a restart.")
     return secrets.token_urlsafe(48)
 
 
 app = FastAPI(title="Local Concert Discovery")
-app.add_middleware(SessionMiddleware, secret_key=session_secret(), https_only=False)
+# Secure (HTTPS-only) cookies everywhere except local dev, which runs over plain http://127.0.0.1.
+app.add_middleware(SessionMiddleware, secret_key=session_secret(), https_only=not is_dev())
 
 
 @app.on_event("startup")
