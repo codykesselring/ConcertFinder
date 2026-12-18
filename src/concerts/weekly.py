@@ -98,6 +98,14 @@ STAGES: dict[str, Callable[[bool], int]] = {
 }
 
 
+class SafeFormatter(logging.Formatter):
+    """Logs an exception's type only. Full tracebacks and messages from HTTP libraries can include
+    the request URL, and some providers carry API keys in it."""
+
+    def formatException(self, ei) -> str:
+        return f"[{ei[0].__name__}]" if ei and ei[0] else "[exception]"
+
+
 class Tee:
     """Write to the real stdout and to the log file, so one run leaves a readable record."""
 
@@ -191,13 +199,19 @@ def main(
     log_dir.mkdir(parents=True, exist_ok=True)
     log_path = log_dir / "weekly.log"
     rotate(log_path)
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     try:
         with lock(log_dir / "weekly.lock"):
             with open(log_path, "a", encoding="utf-8") as fh:
                 real = sys.stdout
                 sys.stdout = Tee(real, fh)
+                # All logging (not just print) goes to the same file, through a formatter that
+                # drops tracebacks: they can hold request URLs, and JamBase puts its key in the URL.
+                root = logging.getLogger()
+                saved_handlers, saved_level = root.handlers[:], root.level
+                handler = logging.StreamHandler(sys.stdout)
+                handler.setFormatter(SafeFormatter("%(levelname)s %(message)s"))
+                root.handlers, root.level = [handler], logging.INFO
                 try:
                     print(f"--- weekly run {datetime.now():%Y-%m-%d %H:%M} ({', '.join(names)})")
                     if init:
@@ -220,6 +234,7 @@ def main(
                     )
                     print("--- " + ("all stages ok" if not failed else f"FAILED: {', '.join(failed)}"))
                 finally:
+                    root.handlers, root.level = saved_handlers, saved_level
                     sys.stdout = real
     except AlreadyRunning as e:
         print(f"Not running: {e}")

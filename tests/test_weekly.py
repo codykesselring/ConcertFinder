@@ -63,6 +63,35 @@ def test_a_crashing_stage_is_contained_and_its_message_is_not_recorded(tmp_path)
     assert "secret detail" not in (tmp_path / "weekly_status.json").read_text()
 
 
+def test_logged_exceptions_reach_the_log_file_as_a_type_only_never_the_message(tmp_path):
+    import logging
+
+    fake_key = "k" + "ey-" + "abc123"  # built at runtime so no key-looking literal sits in the repo
+
+    def noisy(dry_run):
+        try:
+            raise ConnectionError(f"GET https://api.example/events?apikey={fake_key} failed")
+        except ConnectionError:
+            logging.getLogger("concerts.test").exception("stage blew up")
+        return 0
+
+    calls = []
+    stages = {**fake_stages(calls), "sync": noisy}
+    main([], stages=stages, log_dir=tmp_path, init=False)
+    text = (tmp_path / "weekly.log").read_text()
+    assert "stage blew up" in text and "[ConnectionError]" in text
+    assert fake_key not in text and "Traceback" not in text
+
+
+def test_logging_configuration_is_restored_after_a_run(tmp_path):
+    import logging
+
+    root = logging.getLogger()
+    handlers, level = root.handlers[:], root.level
+    run(tmp_path)
+    assert root.handlers == handlers and root.level == level
+
+
 def test_a_stage_calling_sys_exit_cannot_end_the_job(tmp_path):
     code, calls = run(tmp_path, exit_code={"sync"})
     assert code == 1 and len(calls) == 5 and status(tmp_path)["stages"]["sync"]["note"] == "exit 2"
