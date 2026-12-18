@@ -2,7 +2,8 @@
 
 Spotify (dev mode) returns no genres, so genres come from, in order:
   1. JamBase performer genres we already stored with synced events (free, no API call);
-  2. MusicBrainz artist tags (free, no key, strictly rate limited: ~1 request/second).
+  2. Wikidata (free, no key, ~40 artists per request; see wikidata.py), the default;
+  3. MusicBrainz artist tags, opt-in with --musicbrainz (free, but it throttles anonymous clients).
 
 Results are cached in the shared `artist_genres` table. Lookups only happen in the batch CLI
 (`python -m concerts.genres`), never on a page load. The dashboard just reads the cache.
@@ -20,6 +21,8 @@ from __future__ import annotations
 import argparse
 import copy
 import logging
+import math
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -43,6 +46,16 @@ MAX_GENRES = 5
 RETRY_MISSES_AFTER = timedelta(days=30)
 MAX_WAIT = 30.0  # never sleep longer than this for a Retry-After
 
+
+def retry_after_seconds(value: str | None, default: float = 5.0) -> float:
+    """Seconds from a Retry-After header; junk, 'nan' and 'inf' fall back to the default."""
+    try:
+        seconds = float(value) if value is not None else default
+    except ValueError:
+        return default
+    return seconds if math.isfinite(seconds) else default
+
+
 # MusicBrainz tags are user-generated: drop places, nationalities and non-genre junk.
 STOP_TAGS = {
     "seen live", "favorites", "favourite", "favorite", "american", "british", "english", "australian",
@@ -52,8 +65,18 @@ STOP_TAGS = {
 }  # fmt: skip
 
 
-class MusicBrainzError(Exception):
-    """A lookup could not be completed (rate limited, down, or network failure). Never has secrets."""
+class ProviderError(Exception):
+    """A genre lookup could not be completed (rate limited, down, network). Never has secrets."""
+
+
+class MusicBrainzError(ProviderError):
+    pass
+
+
+def canon_genre(genre: str) -> str:
+    """One spelling per genre across sources: 'Hip-Hop' and 'hip hop' match; 'rock music' -> 'rock'."""
+    g = re.sub(r"\s+", " ", genre.strip().lower().replace("-", " "))
+    return re.sub(r"\s+music$", "", g)
 
 
 @dataclass
@@ -71,7 +94,7 @@ def clean_tags(tags: list[dict], limit: int = MAX_GENRES) -> list[str]:
     )
     out: list[str] = []
     for t in ranked:
-        name = t["name"].strip().lower()
+        name = canon_genre(t["name"])
         if name and name not in STOP_TAGS and name not in out:
             out.append(name)
         if len(out) == limit:
@@ -137,10 +160,7 @@ class MusicBrainzClient:
             if resp.status_code in (429, 503):  # their rate-limit / overload responses
                 if attempt == self._max_attempts:
                     raise MusicBrainzError(f"MusicBrainz is throttling us (HTTP {resp.status_code})")
-                try:
-                    retry = float(resp.headers.get("Retry-After", "5"))
-                except ValueError:
-                    retry = 5.0
+                retry = retry_after_seconds(resp.headers.get("Retry-After"))
                 self._sleep(min(max(retry, 1.0) * attempt, MAX_WAIT))
                 continue
             if (
@@ -194,6 +214,7 @@ def enrich(
     *,
     max_lookups: int = 60,
     now: datetime | None = None,
+    retry_misses: bool = False,
 ) -> EnrichResult:
     """Fill the cache for `artists` ([(name, norm)]). `client=None` means report only (dry run)."""
     now = now or _now()
@@ -202,31 +223,47 @@ def enrich(
         r.norm: r
         for r in session.scalars(select(ArtistGenre).where(ArtistGenre.norm.in_([n for _, n in artists])))
     }
+    source = getattr(client, "source", "musicbrainz")
     todo: list[tuple[str, str]] = []
     for name, norm in artists:
         row = rows.get(norm)
-        fresh_miss = row and row.status != "matched" and now - row.fetched_at < RETRY_MISSES_AFTER
+        # A miss only counts for the provider that missed: another provider deserves its own try.
+        fresh_miss = (
+            not retry_misses
+            and row
+            and row.status != "matched"
+            and row.source == source
+            and now - row.fetched_at < RETRY_MISSES_AFTER
+        )
         if row and (row.status == "matched" or fresh_miss):
             res.already_cached += 1
         else:
             todo.append((name, norm))
-    for name, norm in todo:
+    # A client either looks up a batch at once (`find_many`, e.g. Wikidata) or one name at a time (`find`).
+    batch_size = getattr(client, "batch_size", 1)
+    find_many = getattr(client, "find_many", None) or (lambda names: {n: client.find(n) for n in names})
+    i = 0
+    while i < len(todo):
         if client is None or res.looked_up >= max_lookups or res.stopped_early:
-            res.deferred += 1
-            continue
+            res.deferred += len(todo) - i
+            break
+        batch = todo[i : i + min(batch_size, max_lookups - res.looked_up)]
+        i += len(batch)
         try:
-            found = client.find(name)
-        except MusicBrainzError as e:
+            found = find_many([name for name, _ in batch])
+        except ProviderError as e:
             res.stopped_early = str(e)  # stop hammering a service that is saying no
-            res.deferred += 1
+            res.deferred += len(batch)
             continue
-        res.looked_up += 1
-        setattr(res, found.status, getattr(res, found.status) + 1)
-        row = rows.get(norm) or ArtistGenre(norm=norm)
-        row.name, row.genres, row.source = name, found.genres, "musicbrainz"
-        row.status, row.mbid, row.fetched_at = found.status, found.mbid, now
-        session.merge(row)
-        session.commit()  # keep progress if a later lookup fails
+        for name, norm in batch:
+            hit = found.get(name) or Lookup("no_match", [])
+            res.looked_up += 1
+            setattr(res, hit.status, getattr(res, hit.status) + 1)
+            row = rows.get(norm) or ArtistGenre(norm=norm)
+            row.name, row.genres, row.source = name, hit.genres, source
+            row.status, row.mbid, row.fetched_at = hit.status, hit.mbid, now
+            session.merge(row)
+        session.commit()  # keep progress if a later batch fails
     return res
 
 
@@ -259,18 +296,41 @@ def artists_needing_genres(profile: dict) -> list[tuple[str, str]]:
     return out
 
 
+def _real_client(musicbrainz: bool):
+    user_agent = settings.musicbrainz_user_agent.strip() or DEFAULT_USER_AGENT  # one contact UA for both
+    if musicbrainz:
+        return MusicBrainzClient(user_agent)
+    from .wikidata import WikidataClient  # local import: wikidata.py imports this module
+
+    return WikidataClient(user_agent)
+
+
 def main(
     argv: list[str] | None = None,
     *,
-    client: MusicBrainzClient | None = None,
+    client=None,
     session_factory=None,
 ) -> int:
+    """`client` overrides the real provider (tests). Default provider is Wikidata."""
     ap = argparse.ArgumentParser(description="Fill genre cache for artists Spotify gave no genres for")
     ap.add_argument(
         "--dry-run", action="store_true", help="report what would be looked up; no network or writes"
     )
-    ap.add_argument("--max", type=int, default=60, help="maximum MusicBrainz lookups this run")
+    ap.add_argument(
+        "--musicbrainz",
+        action="store_true",
+        help="use MusicBrainz instead of Wikidata (slow: it throttles heavily)",
+    )
+    ap.add_argument(
+        "--max", type=int, default=None, help="maximum lookups this run (default 1000; 60 for MB)"
+    )
+    ap.add_argument(
+        "--retry-misses",
+        action="store_true",
+        help="look up artists again even if this provider recently found nothing",
+    )
     args = ap.parse_args(argv)
+    limit = (60 if args.musicbrainz else 1000) if args.max is None else args.max
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
@@ -284,12 +344,14 @@ def main(
                 wanted.update({norm: name for name, norm in artists_needing_genres(user.profile_json)})
         if not args.dry_run:
             print(f"Seeded {seed_from_events(session)} artists from JamBase event genres")
-        live = (
-            None
-            if args.dry_run
-            else (client or MusicBrainzClient(settings.musicbrainz_user_agent.strip() or DEFAULT_USER_AGENT))
+        live = None if args.dry_run else (client or _real_client(args.musicbrainz))
+        res = enrich(
+            session,
+            [(n, k) for k, n in wanted.items()],
+            live,
+            max_lookups=limit,
+            retry_misses=args.retry_misses,
         )
-        res = enrich(session, [(n, k) for k, n in wanted.items()], live, max_lookups=args.max)
     print(
         f"{'DRY RUN: ' if args.dry_run else ''}{res.wanted} artists lack genres: "
         f"{res.already_cached} cached, {res.looked_up} looked up "
