@@ -1,3 +1,4 @@
+import itertools
 from datetime import timedelta
 
 import httpx
@@ -22,9 +23,14 @@ class FakeSession:
         self.commits += 1
 
 
+_ids = itertools.count(1)
+
+
 class FakeUser:
     def __init__(self, profile=None, age=None):
-        self.id = id(self)
+        # Unique per instance. id(self) is a memory address that gets reused after garbage
+        # collection, which made tests collide through the module-level throttle dict.
+        self.id = next(_ids)
         self.refresh_token_enc = "x"
         self.profile_json = profile
         self.profile_updated_at = prof._utcnow() - age if age is not None else None
@@ -33,6 +39,7 @@ class FakeUser:
 @pytest.fixture
 def spotify_calls(monkeypatch):
     calls = {"n": 0, "fail": False}
+    prof._retry_after.clear()  # module-level state must not leak between tests
 
     def top(token, term, limit):
         calls["n"] += 1
