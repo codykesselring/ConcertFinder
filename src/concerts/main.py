@@ -1,6 +1,7 @@
 import logging
 import secrets
 from html import escape
+from urllib.parse import parse_qs
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -10,10 +11,11 @@ from . import spotify
 from .alerts import refresh_alerts, upcoming_alerts
 from .config import settings
 from .db import SessionLocal, User, init_db
+from .feedback import csrf_ok, new_csrf_token, set_feedback, upcoming_suggestions
 from .genres import with_genres
 from .profile import refresh_profile, top_artists_by_weight
 from .security import encrypt
-from .views import render_alerts
+from .views import render_alerts, render_suggestions
 
 log = logging.getLogger(__name__)
 
@@ -101,6 +103,37 @@ def shows_section(session, user: User, profile: dict) -> str:
         return "<p><em>Could not load show alerts right now.</em></p>"
 
 
+def csrf_token(request: Request) -> str:
+    token = request.session.get("csrf")
+    if not token:
+        token = request.session["csrf"] = new_csrf_token()
+    return token
+
+
+def suggestions_section(session, user: User, csrf: str) -> str:
+    """Discovery picks written by the weekly run. DB-only; degrades to a notice like the alerts."""
+    try:
+        return render_suggestions(upcoming_suggestions(session, user), csrf)
+    except Exception:
+        log.exception("loading suggestions failed")
+        session.rollback()
+        return "<p><em>Could not load suggestions right now.</em></p>"
+
+
+@app.post("/feedback/{notification_id}")
+async def feedback(notification_id: int, request: Request, session=Depends(db)):
+    uid = request.session.get("user_id")
+    user = session.get(User, uid) if uid else None
+    if not user:
+        raise HTTPException(401, "Not signed in")
+    form = parse_qs((await request.body()).decode("utf-8", "replace"), max_num_fields=10)
+    if not csrf_ok(request.session.get("csrf"), (form.get("csrf") or [None])[0]):
+        raise HTTPException(403, "Bad form token")
+    if not set_feedback(session, user, notification_id, (form.get("value") or [""])[0]):
+        raise HTTPException(404, "No such suggestion")
+    return RedirectResponse("/dashboard", status_code=303)
+
+
 @app.get("/dashboard", response_class=HTMLResponse)
 def dashboard(request: Request, session=Depends(db)):
     uid = request.session.get("user_id")
@@ -142,5 +175,6 @@ def dashboard(request: Request, session=Depends(db)):
         f"<h2>Your top genres</h2><ol>{genres}</ol>{genre_note}"
         f"<p><small>{len(profile['artists'])} artists in profile. "
         f'<a href="/dashboard?refresh=1">Refresh now</a></small></p>'
-        "<p>Suggestions for new artists will appear here.</p>"
+        f"<h2>Suggested shows from artists you may not know</h2>"
+        f"{suggestions_section(session, user, csrf_token(request))}"
     )
