@@ -21,10 +21,6 @@ def _safe_url(url: str | None) -> str | None:
     return None
 
 
-def _disabled(flag: bool) -> str:
-    return " disabled" if flag else ""
-
-
 def render_suggestions(items: Iterable[Notification], csrf: str) -> str:
     """Suggested shows with the model's one-line reason and thumbs up/down. The reason is model
     output derived from third-party text, so it is escaped like everything else."""
@@ -40,11 +36,13 @@ def render_suggestions(items: Iterable[Notification], csrf: str) -> str:
             text += f' <a href="{escape(url, quote=True)}" rel="nofollow noopener">tickets</a>'
         if n.reason:
             text += f"<br><small>{escape(n.reason)}</small>"
+        # Clicking the button that is already active undoes it ("clear"), so a mistaken 👍 is reversible.
         buttons = " ".join(
             f'<form method="post" action="/feedback/{n.id}" style="display:inline">'
             f'<input type="hidden" name="csrf" value="{escape(csrf, quote=True)}">'
-            f'<input type="hidden" name="value" value="{value}">'
-            f'<button type="submit" title="{title}"{_disabled(n.feedback == value)}>{label}</button>'
+            f'<input type="hidden" name="value" value="{"clear" if n.feedback == value else value}">'
+            f'<button type="submit" aria-pressed="{str(n.feedback == value).lower()}" '
+            f'title="{"Undo" if n.feedback == value else title}">{label}</button>'
             "</form>"
             for value, label, title in (("liked", "👍", "Good suggestion"), ("rejected", "👎", "Not for me"))
         )

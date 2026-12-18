@@ -2,7 +2,9 @@ import asyncio
 from datetime import datetime, timedelta
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.testclient import TestClient
+from starlette.middleware.sessions import SessionMiddleware
 
 from concerts import main
 from concerts.db import Event, Notification, User
@@ -102,7 +104,9 @@ def test_render_marks_current_feedback_and_handles_empty(session):
     u = make_user(session)
     n = suggest(session, u, make_event(session), feedback="liked")
     html = render_suggestions([n], csrf="t")
-    assert html.count("disabled") == 1 and "👍</button>" in html
+    assert html.count('aria-pressed="true"') == 1 and "👍</button>" in html
+    # the active button undoes itself; the other one still sets its own value
+    assert html.count('name="value" value="clear"') == 1 and 'name="value" value="rejected"' in html
     assert "No suggestions yet" in render_suggestions([], csrf="t")
 
 
@@ -160,6 +164,53 @@ def test_route_cannot_touch_another_users_suggestion(session):
     with pytest.raises(HTTPException) as e:
         post(session, Req({"user_id": attacker.id, "csrf": "tok"}, b"csrf=tok&value=rejected"), n.id)
     assert e.value.status_code == 404 and n.feedback is None
+
+
+def http_client(session, user_id=None, csrf="tok"):
+    """The real feedback route behind real session middleware, so form parsing, the signed cookie and
+    the 303 redirect are all exercised. A tiny helper route plants the session."""
+    app = FastAPI()
+    app.add_middleware(SessionMiddleware, secret_key="test-secret")
+    app.add_api_route("/feedback/{notification_id}", main.feedback, methods=["POST"])
+
+    @app.get("/_login")
+    def login(request: Request):
+        if user_id:
+            request.session["user_id"], request.session["csrf"] = user_id, csrf
+        return "ok"
+
+    app.dependency_overrides[main.db] = lambda: session
+    client = TestClient(app, follow_redirects=False)
+    client.get("/_login")
+    return client
+
+
+def test_real_http_post_records_feedback_and_redirects(session):
+    u = make_user(session)
+    n = suggest(session, u, make_event(session))
+    c = http_client(session, u.id)
+    r = c.post(f"/feedback/{n.id}", data={"csrf": "tok", "value": "liked"})
+    assert r.status_code == 303 and r.headers["location"] == "/dashboard"
+    session.refresh(n)
+    assert n.feedback == "liked"
+    r = c.post(f"/feedback/{n.id}", data={"csrf": "tok", "value": "clear"})
+    session.refresh(n)
+    assert r.status_code == 303 and n.feedback is None  # undo works end to end
+
+
+def test_real_http_post_rejects_signed_out_and_forged_requests(session):
+    u = make_user(session)
+    n = suggest(session, u, make_event(session))
+    assert (
+        http_client(session).post(f"/feedback/{n.id}", data={"csrf": "tok", "value": "liked"}).status_code
+        == 401
+    )
+    c = http_client(session, u.id)
+    assert c.post(f"/feedback/{n.id}", data={"csrf": "forged", "value": "liked"}).status_code == 403
+    assert c.post(f"/feedback/{n.id}", data={"value": "liked"}).status_code == 403
+    assert c.post("/feedback/notanumber", data={"csrf": "tok", "value": "liked"}).status_code == 422
+    session.refresh(n)
+    assert n.feedback is None
 
 
 def test_suggestions_section_degrades_to_a_notice(session, monkeypatch):
