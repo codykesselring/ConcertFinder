@@ -68,6 +68,29 @@ def test_name_clash_stays_ambiguous_unless_one_clearly_dominates():
     assert parse_bindings(["X"], obscure)["X"].status == "ambiguous"
 
 
+def test_a_namesake_without_genres_still_makes_the_name_ambiguous():
+    rows = [
+        row("Phoenix", "Q1", "indie pop", sl=60),
+        {k: v for k, v in row("Phoenix", "Q2", "x", sl=40).items() if k != "genreLabel"},
+    ]
+    assert parse_bindings(["Phoenix"], rows)["Phoenix"].status == "ambiguous"
+
+
+def test_a_dominant_item_without_genres_gives_no_genres_not_a_neighbours():
+    bare = {k: v for k, v in row("X", "Q1", "x", sl=500).items() if k != "genreLabel"}
+    rows = [bare, row("X", "Q2", "metal", sl=5)]
+    assert parse_bindings(["X"], rows)["X"].status == "no_match"
+
+
+def test_retry_after_junk_falls_back_to_the_default():
+    from concerts.genres import retry_after_seconds
+
+    assert retry_after_seconds("7") == 7.0
+    assert retry_after_seconds(None) == 5.0
+    for junk in ("nan", "inf", "-inf", "soon", ""):
+        assert retry_after_seconds(junk) == 5.0
+
+
 def test_unknown_names_and_unlabelled_genres_are_no_match():
     out = parse_bindings(["Nobody", "Odd"], [row("Odd", "Q9", "Q12345")])
     assert out["Nobody"].status == "no_match" and out["Odd"].status == "no_match"

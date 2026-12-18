@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import copy
 import logging
+import math
 import re
 import time
 from collections.abc import Callable
@@ -44,6 +45,16 @@ AMBIGUITY_MARGIN = 5  # another exact-name hit within this many score points => 
 MAX_GENRES = 5
 RETRY_MISSES_AFTER = timedelta(days=30)
 MAX_WAIT = 30.0  # never sleep longer than this for a Retry-After
+
+
+def retry_after_seconds(value: str | None, default: float = 5.0) -> float:
+    """Seconds from a Retry-After header; junk, 'nan' and 'inf' fall back to the default."""
+    try:
+        seconds = float(value) if value is not None else default
+    except ValueError:
+        return default
+    return seconds if math.isfinite(seconds) else default
+
 
 # MusicBrainz tags are user-generated: drop places, nationalities and non-genre junk.
 STOP_TAGS = {
@@ -149,10 +160,7 @@ class MusicBrainzClient:
             if resp.status_code in (429, 503):  # their rate-limit / overload responses
                 if attempt == self._max_attempts:
                     raise MusicBrainzError(f"MusicBrainz is throttling us (HTTP {resp.status_code})")
-                try:
-                    retry = float(resp.headers.get("Retry-After", "5"))
-                except ValueError:
-                    retry = 5.0
+                retry = retry_after_seconds(resp.headers.get("Retry-After"))
                 self._sleep(min(max(retry, 1.0) * attempt, MAX_WAIT))
                 continue
             if (
@@ -322,7 +330,7 @@ def main(
         help="look up artists again even if this provider recently found nothing",
     )
     args = ap.parse_args(argv)
-    limit = args.max or (60 if args.musicbrainz else 1000)
+    limit = (60 if args.musicbrainz else 1000) if args.max is None else args.max
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
 

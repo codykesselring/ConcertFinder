@@ -21,7 +21,7 @@ from collections.abc import Callable
 
 import httpx
 
-from .genres import Lookup, ProviderError, canon_genre
+from .genres import Lookup, ProviderError, canon_genre, retry_after_seconds
 
 ENDPOINT = "https://query.wikidata.org/sparql"
 MAX_GENRES = 8
@@ -31,10 +31,10 @@ QUERY = """
 SELECT ?name ?item ?sl ?genreLabel WHERE {{
   VALUES ?name {{ {values} }}
   {{ ?item rdfs:label ?name }} UNION {{ ?item skos:altLabel ?name }}
-  ?item wdt:P136 ?genre .
   {{ ?item wdt:P31 wd:Q5 . ?item wdt:P106/wdt:P279* wd:Q639669 }}
   UNION {{ ?item wdt:P31 ?t . VALUES ?t {{ {group_types} }} }}
   ?item wikibase:sitelinks ?sl .
+  OPTIONAL {{ ?item wdt:P136 ?genre . }}  # optional: namesakes without genres must still count as candidates
   SERVICE wikibase:label {{ bd:serviceParam wikibase:language "en". }}
 }}
 """
@@ -73,15 +73,14 @@ def parse_bindings(names: list[str], bindings: list[dict]) -> dict[str, Lookup]:
     for row in bindings:
         try:
             name, item = row["name"]["value"], row["item"]["value"]
-            genre = row["genreLabel"]["value"]
         except KeyError:
             continue
-        if re.fullmatch(r"Q\d+", genre):  # label service fell back to the bare id: no English label
-            continue
-        genres = items.setdefault(name, {}).setdefault(item, [])
-        g = canon_genre(genre)
-        if g and g not in genres:
-            genres.append(g)
+        genres = items.setdefault(name, {}).setdefault(item, [])  # every candidate counts, genres or not
+        genre = row.get("genreLabel", {}).get("value", "")
+        if genre and not re.fullmatch(r"Q\d+", genre):  # a bare Q-id means no English label
+            g = canon_genre(genre)
+            if g and g not in genres:
+                genres.append(g)
         try:
             sitelinks[item] = int(row.get("sl", {}).get("value", 0))
         except ValueError:
@@ -143,10 +142,7 @@ class WikidataClient:
             if resp.status_code in (429, 502, 503, 504):
                 if attempt == self._max_attempts:
                     raise WikidataError(f"Wikidata is throttling or down (HTTP {resp.status_code})")
-                try:
-                    retry = float(resp.headers.get("Retry-After", "5"))
-                except ValueError:
-                    retry = 5.0
+                retry = retry_after_seconds(resp.headers.get("Retry-After"))
                 self._sleep(min(max(retry, 1.0) * attempt, MAX_WAIT))
                 continue
             if resp.status_code != 200:
