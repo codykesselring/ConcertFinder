@@ -6,6 +6,7 @@ from sqlalchemy import (
     JSON,
     Boolean,
     DateTime,
+    Engine,
     Float,
     ForeignKey,
     Integer,
@@ -13,6 +14,8 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     create_engine,
+    inspect,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 
@@ -150,9 +153,7 @@ class PlaylistRun(Base):
 ADDED_COLUMNS = {("notifications", "subject"): "VARCHAR(160)"}
 
 
-def add_missing_columns(bind) -> list[str]:
-    from sqlalchemy import inspect, text
-
+def add_missing_columns(bind: Engine) -> list[str]:
     insp = inspect(bind)
     added = []
     for (table, column), ddl_type in ADDED_COLUMNS.items():
