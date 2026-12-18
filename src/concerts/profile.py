@@ -73,18 +73,32 @@ def compute_profile(top_by_range: dict[str, list[dict]], followed: list[dict]) -
             e["weight"] += FOLLOW_BONUS
             e["followed"] = True
 
+    for e in artists.values():
+        e["weight"] = round(e["weight"], 4)
+    genres = aggregate_genres(artists)
+    return {"artists": artists, "genres": genres, "has_genres": bool(genres)}
+
+
+def aggregate_genres(artists: dict[str, dict]) -> dict[str, float]:
+    """Genre -> summed weight of the artists that carry it, heaviest first."""
     genres: dict[str, float] = {}
     for e in artists.values():
         for g in e["genres"]:
             genres[g] = genres.get(g, 0.0) + e["weight"]
+    return {g: round(w, 4) for g, w in sorted(genres.items(), key=lambda kv: -kv[1])}
 
-    for e in artists.values():
-        e["weight"] = round(e["weight"], 4)
-    return {
-        "artists": artists,
-        "genres": {g: round(w, 4) for g, w in sorted(genres.items(), key=lambda kv: -kv[1])},
-        "has_genres": bool(genres),
-    }
+
+def apply_genre_map(profile: dict, genre_map: dict[str, list[str]]) -> dict:
+    """Fill genres for artists that have none, from {normalized name: genres}. Mutates `profile`.
+
+    Artists that already have genres (from Spotify) are left alone.
+    """
+    for e in profile["artists"].values():
+        if not e["genres"] and e.get("norm") in genre_map:
+            e["genres"] = list(genre_map[e["norm"]])
+    profile["genres"] = aggregate_genres(profile["artists"])
+    profile["has_genres"] = bool(profile["genres"])
+    return profile
 
 
 def access_token_for(user: User) -> str:

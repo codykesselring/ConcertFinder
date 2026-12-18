@@ -10,6 +10,7 @@ from . import spotify
 from .alerts import refresh_alerts, upcoming_alerts
 from .config import settings
 from .db import SessionLocal, User, init_db
+from .genres import with_genres
 from .profile import refresh_profile, top_artists_by_weight
 from .security import encrypt
 from .views import render_alerts
@@ -108,6 +109,7 @@ def dashboard(request: Request, session=Depends(db)):
         return RedirectResponse("/")
     try:
         profile = refresh_profile(session, user, force=request.query_params.get("refresh") == "1")
+        profile = with_genres(session, profile)  # cached genres only; never a network call here
     except Exception as e:  # surface the failure instead of a blank page
         return HTMLResponse(
             f"<h1>Hi {escape(user.display_name or '')}</h1><p>Spotify call failed: {escape(str(e))}</p>",
