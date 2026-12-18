@@ -1,3 +1,5 @@
+import logging
+import secrets
 from html import escape
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -10,8 +12,19 @@ from .db import SessionLocal, User, init_db
 from .profile import refresh_profile, top_artists_by_weight
 from .security import encrypt
 
+log = logging.getLogger(__name__)
+
+
+def session_secret() -> str:
+    """The configured cookie-signing key, or a random per-process one (logins reset on restart)."""
+    if settings.session_secret:
+        return settings.session_secret
+    log.warning("SESSION_SECRET is not set; using a random key. Sessions will not survive a restart.")
+    return secrets.token_urlsafe(48)
+
+
 app = FastAPI(title="Local Concert Discovery")
-app.add_middleware(SessionMiddleware, secret_key=settings.session_secret, https_only=False)
+app.add_middleware(SessionMiddleware, secret_key=session_secret(), https_only=False)
 
 
 @app.on_event("startup")
@@ -64,19 +77,31 @@ def dashboard(request: Request, session=Depends(db)):
     try:
         profile = refresh_profile(session, user, force=request.query_params.get("refresh") == "1")
     except Exception as e:  # surface the failure instead of a blank page
-        return HTMLResponse(f"<h1>Hi {escape(user.display_name or '')}</h1>"
-                            f"<p>Spotify call failed: {escape(str(e))}</p>", status_code=502)
+        return HTMLResponse(
+            f"<h1>Hi {escape(user.display_name or '')}</h1><p>Spotify call failed: {escape(str(e))}</p>",
+            status_code=502,
+        )
     artists = "".join(
         f"<li>{escape(a['name'])}{' (following)' if a['followed'] else ''} "
         f"<small>{escape(', '.join(a['genres'][:3]))}</small></li>"
-        for a in top_artists_by_weight(profile, 10))
+        for a in top_artists_by_weight(profile, 10)
+    )
     genres = "".join(
-        f"<li>{escape(g)} <small>{w:.1f}</small></li>" for g, w in list(profile["genres"].items())[:10])
-    genre_note = "" if profile["has_genres"] else (
-        "<p><em>Spotify returned no genre data, so genre-based matching will rely on other sources.</em></p>")
-    return (f"<h1>Hi {escape(user.display_name or '')}</h1>"
-            f"<h2>Your top artists</h2><ol>{artists}</ol>"
-            f"<h2>Your top genres</h2><ol>{genres}</ol>{genre_note}"
-            f"<p><small>{len(profile['artists'])} artists in profile. "
-            f'<a href="/dashboard?refresh=1">Refresh now</a></small></p>'
-            "<p>Alerts and suggestions will appear here.</p>")
+        f"<li>{escape(g)} <small>{w:.1f}</small></li>" for g, w in list(profile["genres"].items())[:10]
+    )
+    genre_note = (
+        ""
+        if profile["has_genres"]
+        else (
+            "<p><em>Spotify returned no genre data, "
+            "so genre-based matching will rely on other sources.</em></p>"
+        )
+    )
+    return (
+        f"<h1>Hi {escape(user.display_name or '')}</h1>"
+        f"<h2>Your top artists</h2><ol>{artists}</ol>"
+        f"<h2>Your top genres</h2><ol>{genres}</ol>{genre_note}"
+        f"<p><small>{len(profile['artists'])} artists in profile. "
+        f'<a href="/dashboard?refresh=1">Refresh now</a></small></p>'
+        "<p>Alerts and suggestions will appear here.</p>"
+    )

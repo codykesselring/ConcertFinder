@@ -1,0 +1,16 @@
+target-version = "py312"
+line-length = 110
+src = ["src", "tests"]
+extend-exclude = [".venv"]
+
+[lint]
+# E/F: pycodestyle + pyflakes, I: import order, B: likely bugs, UP: modern syntax,
+# S: security checks (bandit rules; tests may use asserts and fake secrets).
+select = ["E", "F", "I", "B", "UP", "S"]
+
+[lint.flake8-bugbear]
+# FastAPI's dependency-injection idiom: `session=Depends(db)` in a signature is intended.
+extend-immutable-calls = ["fastapi.Depends"]
+
+[lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]

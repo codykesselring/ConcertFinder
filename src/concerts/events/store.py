@@ -1,7 +1,8 @@
 """Persist provider events into the shared `events` / `event_performers` tables."""
+
 from __future__ import annotations
 
-from typing import Iterable
+from collections.abc import Iterable
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -31,8 +32,7 @@ def upsert_events(session: Session, events: Iterable[RawEvent]) -> tuple[int, in
             except Exception:
                 session.rollback()  # a failing commit must not hide the provider's error
             raise
-        row = session.scalar(select(Event).where(
-            Event.source == ev.source, Event.source_id == ev.source_id))
+        row = session.scalar(select(Event).where(Event.source == ev.source, Event.source_id == ev.source_id))
         headliner = ev.performers[0] if ev.performers else None
         if row is None:
             row = Event(source=ev.source, source_id=ev.source_id)

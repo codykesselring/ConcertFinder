@@ -7,19 +7,25 @@ import httpx
 from .config import settings
 
 AUTH_URL = "https://accounts.spotify.com/authorize"
-TOKEN_URL = "https://accounts.spotify.com/api/token"
+TOKEN_URL = "https://accounts.spotify.com/api/token"  # noqa: S105 (a public endpoint URL, not a secret)
 API = "https://api.spotify.com/v1"
 SCOPES = "user-top-read user-follow-read user-read-recently-played playlist-modify-private"
 
 
 def login_url(state: str) -> str:
-    return AUTH_URL + "?" + urlencode({
-        "client_id": settings.spotify_client_id,
-        "response_type": "code",
-        "redirect_uri": settings.spotify_redirect_uri,
-        "scope": SCOPES,
-        "state": state,
-    })
+    return (
+        AUTH_URL
+        + "?"
+        + urlencode(
+            {
+                "client_id": settings.spotify_client_id,
+                "response_type": "code",
+                "redirect_uri": settings.spotify_redirect_uri,
+                "scope": SCOPES,
+                "state": state,
+            }
+        )
+    )
 
 
 def new_state() -> str:
@@ -32,23 +38,29 @@ def _basic() -> dict:
 
 
 def exchange_code(code: str) -> dict:
-    r = httpx.post(TOKEN_URL, headers=_basic(), data={
-        "grant_type": "authorization_code", "code": code,
-        "redirect_uri": settings.spotify_redirect_uri})
+    r = httpx.post(
+        TOKEN_URL,
+        headers=_basic(),
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": settings.spotify_redirect_uri,
+        },
+    )
     r.raise_for_status()
     return r.json()
 
 
 def refresh_access_token(refresh_token: str) -> dict:
-    r = httpx.post(TOKEN_URL, headers=_basic(), data={
-        "grant_type": "refresh_token", "refresh_token": refresh_token})
+    r = httpx.post(
+        TOKEN_URL, headers=_basic(), data={"grant_type": "refresh_token", "refresh_token": refresh_token}
+    )
     r.raise_for_status()
     return r.json()
 
 
 def get(access_token: str, path: str, **params) -> dict:
-    r = httpx.get(API + path, params=params,
-                  headers={"Authorization": f"Bearer {access_token}"})
+    r = httpx.get(API + path, params=params, headers={"Authorization": f"Bearer {access_token}"})
     r.raise_for_status()
     return r.json()
 

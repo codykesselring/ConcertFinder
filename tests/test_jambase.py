@@ -1,11 +1,11 @@
 """JamBase provider tests. Sample payloads follow the published spec but are NOT live captures."""
+
 from datetime import date
 
 import httpx
 import pytest
 
-from concerts.events.jambase import (JamBaseError, JamBaseProvider, JamBaseQuotaError,
-                                     parse_event)
+from concerts.events.jambase import JamBaseError, JamBaseProvider, JamBaseQuotaError, parse_event
 
 EVENT = {
     "identifier": "jambase:123",
@@ -13,9 +13,11 @@ EVENT = {
     "startDate": "2026-05-01T20:00:00",
     "eventStatus": "scheduled",
     "url": "https://www.jambase.com/show/big-show",
-    "location": {"name": "The Crocodile",
-                 "geo": {"latitude": 47.61, "longitude": -122.35},
-                 "address": {"addressLocality": "Seattle"}},
+    "location": {
+        "name": "The Crocodile",
+        "geo": {"latitude": 47.61, "longitude": -122.35},
+        "address": {"addressLocality": "Seattle"},
+    },
     "performer": [
         {"name": "Opener", "x-isHeadliner": False, "x-performanceRank": 2},
         {"name": "Headliner", "x-isHeadliner": True, "x-performanceRank": 1},
@@ -33,8 +35,9 @@ def provider(handler, **kw):
 
 
 def search(p):
-    return list(p.search(lat=47.6, lon=-122.3, radius_miles=50,
-                         date_from=date(2026, 5, 1), date_to=date(2026, 6, 1)))
+    return list(
+        p.search(lat=47.6, lon=-122.3, radius_miles=50, date_from=date(2026, 5, 1), date_to=date(2026, 6, 1))
+    )
 
 
 def test_parse_event_fields_and_headliner_first():
@@ -76,8 +79,13 @@ def test_search_paginates_until_total_pages():
     def handler(req):
         n = int(req.url.params["page"])
         pages.append(n)
-        return httpx.Response(200, json={"events": [{**EVENT, "identifier": f"jambase:{n}"}],
-                                         "pagination": {"page": n, "totalPages": 3}})
+        return httpx.Response(
+            200,
+            json={
+                "events": [{**EVENT, "identifier": f"jambase:{n}"}],
+                "pagination": {"page": n, "totalPages": 3},
+            },
+        )
 
     assert [e.source_id for e in search(provider(handler))] == ["jambase:1", "jambase:2", "jambase:3"]
     assert pages == [1, 2, 3]
@@ -102,8 +110,11 @@ def test_retries_429_then_succeeds_and_honors_retry_after():
     def handler(req):
         n["c"] += 1
         if n["c"] < 3:
-            return httpx.Response(429, headers={"Retry-After": "7"},
-                                  json={"type": "https://api.data.jambase.com/errors/rate-limit-exceeded"})
+            return httpx.Response(
+                429,
+                headers={"Retry-After": "7"},
+                json={"type": "https://api.data.jambase.com/errors/rate-limit-exceeded"},
+            )
         return httpx.Response(200, json={"events": [EVENT], "pagination": {"totalPages": 1}})
 
     p = provider(handler)
@@ -185,8 +196,11 @@ def test_retry_after_is_capped():
     def handler(req):
         n["c"] += 1
         if n["c"] == 1:
-            return httpx.Response(429, headers={"Retry-After": "86400"},
-                                  json={"type": "https://api.data.jambase.com/errors/rate-limit-exceeded"})
+            return httpx.Response(
+                429,
+                headers={"Retry-After": "86400"},
+                json={"type": "https://api.data.jambase.com/errors/rate-limit-exceeded"},
+            )
         return httpx.Response(200, json={"events": [], "pagination": {"totalPages": 1}})
 
     p = provider(handler)

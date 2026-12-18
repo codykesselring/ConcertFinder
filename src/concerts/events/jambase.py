@@ -4,12 +4,13 @@ Field names below follow JamBase's published OpenAPI spec but were NOT verified 
 response (no API key yet). `parse_event` is deliberately tolerant; verify with a real call.
 Docs: https://data.jambase.com/api/docs/getting-started
 """
+
 from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable, Iterator
 from datetime import date, datetime
-from typing import Callable, Iterator
 
 import httpx
 
@@ -89,12 +90,21 @@ def parse_event(d: dict) -> RawEvent | None:
 class JamBaseProvider:
     name = "jambase"
 
-    def __init__(self, api_key: str, user_agent: str, client: httpx.Client | None = None,
-                 sleep: Callable[[float], None] = time.sleep, max_pages: int = 30):
+    def __init__(
+        self,
+        api_key: str,
+        user_agent: str,
+        client: httpx.Client | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+        max_pages: int = 30,
+    ):
         if not api_key:
             raise JamBaseError("JAMBASE_API_KEY is not set")
-        self._headers = {"Authorization": f"Bearer {api_key}", "User-Agent": user_agent,
-                         "Accept": "application/json"}
+        self._headers = {
+            "Authorization": f"Bearer {api_key}",
+            "User-Agent": user_agent,
+            "Accept": "application/json",
+        }
         self._client = client or httpx.Client(timeout=30)
         self._sleep = sleep
         self.max_pages = max_pages  # hard cap on calls per search; protects the small trial quota
@@ -106,7 +116,7 @@ class JamBaseProvider:
             except httpx.TransportError as e:  # timeouts, connection resets: retry like a 5xx
                 if attempt == MAX_ATTEMPTS:
                     raise JamBaseError(f"JamBase request failed: {type(e).__name__}") from None
-                self._sleep(min(MAX_WAIT, 2.0 ** attempt))
+                self._sleep(min(MAX_WAIT, 2.0**attempt))
                 continue
             if resp.status_code < 400:
                 try:
@@ -120,7 +130,7 @@ class JamBaseProvider:
             if not retryable or attempt == MAX_ATTEMPTS:
                 raise JamBaseError(f"JamBase request failed: {resp.status_code} {slug or resp.reason_phrase}")
             retry_after = resp.headers.get("Retry-After")
-            wait = float(retry_after) if retry_after and retry_after.isdigit() else 2.0 ** attempt
+            wait = float(retry_after) if retry_after and retry_after.isdigit() else 2.0**attempt
             self._sleep(min(MAX_WAIT, wait))  # never sleep unboundedly on a server-supplied value
         raise JamBaseError("unreachable")
 
@@ -128,14 +138,19 @@ class JamBaseProvider:
         """Usage info. The quota endpoint does not count against the quota."""
         return self._get("/quota")
 
-    def search(self, *, lat: float, lon: float, radius_miles: int,
-               date_from: date, date_to: date) -> Iterator[RawEvent]:
+    def search(
+        self, *, lat: float, lon: float, radius_miles: int, date_from: date, date_to: date
+    ) -> Iterator[RawEvent]:
         params = {
-            "geoLatitude": lat, "geoLongitude": lon,
-            "geoRadiusAmount": radius_miles, "geoRadiusUnits": "mi",
+            "geoLatitude": lat,
+            "geoLongitude": lon,
+            "geoRadiusAmount": radius_miles,
+            "geoRadiusUnits": "mi",
             "eventType": EVENT_TYPE,
-            "eventDateFrom": date_from.isoformat(), "eventDateTo": date_to.isoformat(),
-            "perPage": PER_PAGE, "page": 1,
+            "eventDateFrom": date_from.isoformat(),
+            "eventDateTo": date_to.isoformat(),
+            "perPage": PER_PAGE,
+            "page": 1,
         }
         while params["page"] <= self.max_pages:
             data = self._get("/events", params)

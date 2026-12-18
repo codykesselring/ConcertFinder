@@ -12,3 +12,4 @@ rapidfuzz>=3.9
 anthropic>=0.40
 apscheduler>=3.10
 pytest>=8.0
+ruff>=0.6

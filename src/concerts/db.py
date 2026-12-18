@@ -1,10 +1,20 @@
 """Multi-user schema. SQLite for local dev, Postgres in production (set DATABASE_URL)."""
+
 from datetime import datetime
 
-from sqlalchemy import (JSON, Boolean, DateTime, Float, ForeignKey, Integer, String,
-                        Text, UniqueConstraint, create_engine)
-from sqlalchemy.orm import (DeclarativeBase, Mapped, mapped_column, relationship,
-                            sessionmaker)
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    create_engine,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 
 from .config import settings
 
@@ -35,9 +45,10 @@ class User(Base):
 
 class Event(Base):
     """Shared across users: one row per real-world show."""
+
     __tablename__ = "events"
     id: Mapped[int] = mapped_column(primary_key=True)
-    source: Mapped[str] = mapped_column(String(32))          # e.g. ticketmaster
+    source: Mapped[str] = mapped_column(String(32))  # e.g. ticketmaster
     source_id: Mapped[str] = mapped_column(String(64))
     artist_name: Mapped[str] = mapped_column(String(256))
     artist_norm: Mapped[str] = mapped_column(String(256), index=True)
@@ -48,12 +59,14 @@ class Event(Base):
     starts_at: Mapped[datetime] = mapped_column(DateTime, index=True)
     url: Mapped[str | None] = mapped_column(Text)
     performers: Mapped[list["EventPerformer"]] = relationship(
-        cascade="all, delete-orphan", back_populates="event")
+        cascade="all, delete-orphan", back_populates="event"
+    )
     __table_args__ = (UniqueConstraint("source", "source_id"),)
 
 
 class EventPerformer(Base):
     """Every act on an event's bill (artist_name on Event is just the headliner)."""
+
     __tablename__ = "event_performers"
     id: Mapped[int] = mapped_column(primary_key=True)
     event_id: Mapped[int] = mapped_column(ForeignKey("events.id"), index=True)
@@ -65,14 +78,15 @@ class EventPerformer(Base):
 
 class Notification(Base):
     """Web inbox item. kind: 'followed_artist' | 'discovery'."""
+
     __tablename__ = "notifications"
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     event_id: Mapped[int] = mapped_column(ForeignKey("events.id"))
     kind: Mapped[str] = mapped_column(String(24))
-    score: Mapped[float | None] = mapped_column(Float)       # discovery fit 0-10
-    reason: Mapped[str | None] = mapped_column(Text)         # LLM one-liner
-    feedback: Mapped[str | None] = mapped_column(String(16)) # 'liked' | 'rejected'
+    score: Mapped[float | None] = mapped_column(Float)  # discovery fit 0-10
+    reason: Mapped[str | None] = mapped_column(Text)  # LLM one-liner
+    feedback: Mapped[str | None] = mapped_column(String(16))  # 'liked' | 'rejected'
     read_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     user: Mapped[User] = relationship(back_populates="notifications")
