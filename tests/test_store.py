@@ -40,9 +40,11 @@ def test_upsert_is_idempotent_and_updates_in_place(session):
     assert session.query(EventPerformer).count() == 1  # dropped opener is removed, not orphaned
 
 
-def test_event_without_performers_uses_event_name(session):
+def test_event_without_performers_shows_title_but_never_matches(session):
     upsert_events(session, [ev(performers=())])
-    assert session.scalar(select(Event)).artist_name == "Show"
+    e = session.scalar(select(Event))
+    assert e.artist_name == "Show"      # display only
+    assert e.artist_norm == ""          # empty match key: cannot match any artist
     assert session.query(EventPerformer).count() == 0
 
 

@@ -30,15 +30,17 @@ def upsert_events(session: Session, events: Iterable[RawEvent]) -> tuple[int, in
             raise
         row = session.scalar(select(Event).where(
             Event.source == ev.source, Event.source_id == ev.source_id))
-        headliner = ev.performers[0] if ev.performers else ev.name
+        headliner = ev.performers[0] if ev.performers else None
         if row is None:
             row = Event(source=ev.source, source_id=ev.source_id)
             session.add(row)
             created += 1
         else:
             updated += 1
-        row.artist_name = headliner
-        row.artist_norm = normalize_name(headliner)
+        # Without a known performer the event title is only a display name. Leave the match key
+        # empty so a title like "Summer Jam" can never be matched against a user's artists.
+        row.artist_name = headliner or ev.name
+        row.artist_norm = normalize_name(headliner) if headliner else ""
         row.venue, row.city, row.lat, row.lon = ev.venue, ev.city, ev.lat, ev.lon
         row.starts_at, row.url = ev.starts_at, ev.url
         row.performers = [
