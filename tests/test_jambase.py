@@ -150,3 +150,64 @@ def test_gives_up_after_repeated_server_errors():
 def test_missing_key_is_rejected():
     with pytest.raises(JamBaseError):
         JamBaseProvider("", "UA")
+
+
+def test_transport_errors_are_retried_then_succeed():
+    n = {"c": 0}
+
+    def handler(req):
+        n["c"] += 1
+        if n["c"] < 3:
+            raise httpx.ConnectTimeout("slow", request=req)
+        return httpx.Response(200, json={"events": [EVENT], "pagination": {"totalPages": 1}})
+
+    assert len(search(provider(handler))) == 1 and n["c"] == 3
+
+
+def test_persistent_timeout_raises_jambase_error():
+    def handler(req):
+        raise httpx.ReadTimeout("slow", request=req)
+
+    with pytest.raises(JamBaseError) as e:
+        search(provider(handler))
+    assert "ReadTimeout" in str(e.value) and "test-key" not in str(e.value)
+
+
+def test_invalid_json_on_200_raises_jambase_error():
+    with pytest.raises(JamBaseError):
+        search(provider(lambda req: httpx.Response(200, content=b"<html>oops</html>")))
+
+
+def test_retry_after_is_capped():
+    waits = []
+    n = {"c": 0}
+
+    def handler(req):
+        n["c"] += 1
+        if n["c"] == 1:
+            return httpx.Response(429, headers={"Retry-After": "86400"},
+                                  json={"type": "https://api.data.jambase.com/errors/rate-limit-exceeded"})
+        return httpx.Response(200, json={"events": [], "pagination": {"totalPages": 1}})
+
+    p = provider(handler)
+    p._sleep = waits.append
+    search(p)
+    assert waits == [60.0]
+
+
+def test_truncation_by_max_pages_is_logged(caplog):
+    def handler(req):
+        return httpx.Response(200, json={"events": [], "pagination": {"totalPages": 9}})
+
+    with caplog.at_level("WARNING", logger="concerts.events.jambase"):
+        search(provider(handler, max_pages=2))
+    assert "truncated" in caplog.text
+
+
+def test_no_truncation_warning_when_all_pages_fetched(caplog):
+    def handler(req):
+        return httpx.Response(200, json={"events": [], "pagination": {"totalPages": 2}})
+
+    with caplog.at_level("WARNING", logger="concerts.events.jambase"):
+        search(provider(handler, max_pages=2))
+    assert "truncated" not in caplog.text

@@ -15,9 +15,19 @@ def upsert_events(session: Session, events: Iterable[RawEvent]) -> tuple[int, in
     """Insert new events and update existing ones (matched on source + source_id).
 
     Returns (created, updated). Performers are replaced wholesale on update, since lineups change.
+    If the event source fails mid-stream (e.g. a page fails after earlier pages succeeded), the
+    events already received are committed before the error is re-raised, so a partial sync is kept.
     """
     created = updated = 0
-    for ev in events:
+    it = iter(events)
+    while True:
+        try:
+            ev = next(it)
+        except StopIteration:
+            break
+        except Exception:
+            session.commit()  # keep what we have; the caller still sees the failure
+            raise
         row = session.scalar(select(Event).where(
             Event.source == ev.source, Event.source_id == ev.source_id))
         headliner = ev.performers[0] if ev.performers else ev.name

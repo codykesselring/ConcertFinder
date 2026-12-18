@@ -6,6 +6,7 @@ Docs: https://data.jambase.com/api/docs/getting-started
 """
 from __future__ import annotations
 
+import logging
 import time
 from datetime import date, datetime
 from typing import Callable, Iterator
@@ -14,11 +15,14 @@ import httpx
 
 from .base import RawEvent
 
+log = logging.getLogger(__name__)
+
 BASE_URL = "https://api.data.jambase.com/v3"
 # The spec's enum says "concerts" but its description says "concert"; confirm on first live call.
 EVENT_TYPE = "concerts"
 PER_PAGE = 100
 MAX_ATTEMPTS = 5
+MAX_WAIT = 60.0  # seconds; upper bound on any single backoff sleep
 # 429/403 problem types that must never be retried.
 NO_RETRY_SLUGS = {"quota-exceeded", "quota-hard-cap"}
 
@@ -97,9 +101,18 @@ class JamBaseProvider:
 
     def _get(self, path: str, params: dict | None = None) -> dict:
         for attempt in range(1, MAX_ATTEMPTS + 1):
-            resp = self._client.get(BASE_URL + path, params=params, headers=self._headers)
+            try:
+                resp = self._client.get(BASE_URL + path, params=params, headers=self._headers)
+            except httpx.TransportError as e:  # timeouts, connection resets: retry like a 5xx
+                if attempt == MAX_ATTEMPTS:
+                    raise JamBaseError(f"JamBase request failed: {type(e).__name__}") from None
+                self._sleep(min(MAX_WAIT, 2.0 ** attempt))
+                continue
             if resp.status_code < 400:
-                return resp.json()
+                try:
+                    return resp.json()
+                except ValueError:
+                    raise JamBaseError("JamBase returned invalid JSON") from None
             slug = _problem_slug(resp)
             if slug in NO_RETRY_SLUGS:
                 raise JamBaseQuotaError(f"JamBase quota exhausted ({resp.status_code} {slug})")
@@ -107,8 +120,8 @@ class JamBaseProvider:
             if not retryable or attempt == MAX_ATTEMPTS:
                 raise JamBaseError(f"JamBase request failed: {resp.status_code} {slug or resp.reason_phrase}")
             retry_after = resp.headers.get("Retry-After")
-            wait = float(retry_after) if retry_after and retry_after.isdigit() else min(60.0, 2.0 ** attempt)
-            self._sleep(wait)
+            wait = float(retry_after) if retry_after and retry_after.isdigit() else 2.0 ** attempt
+            self._sleep(min(MAX_WAIT, wait))  # never sleep unboundedly on a server-supplied value
         raise JamBaseError("unreachable")
 
     def quota(self) -> dict:
@@ -134,3 +147,5 @@ class JamBaseProvider:
             if params["page"] >= total_pages:
                 return
             params["page"] += 1
+        # Only reached when max_pages stopped us before the last page.
+        log.warning("JamBase search truncated at %d pages; results are partial", self.max_pages)

@@ -49,3 +49,15 @@ def test_event_without_performers_uses_event_name(session):
 def test_distinct_sources_with_same_id_do_not_collide(session):
     other = RawEvent(**{**ev().__dict__, "source": "seatgeek"})
     assert upsert_events(session, [ev(), other]) == (2, 0)
+
+
+def test_partial_sync_is_committed_when_source_fails_midway(session):
+    def source():
+        yield ev("jambase:1")
+        yield ev("jambase:2")
+        raise RuntimeError("page 3 failed")
+
+    with pytest.raises(RuntimeError):
+        upsert_events(session, source())
+    session.rollback()  # a caller rolling back must not lose the committed pages
+    assert session.query(Event).count() == 2
