@@ -105,6 +105,8 @@ class Notification(Base):
     kind: Mapped[str] = mapped_column(String(24))
     score: Mapped[float | None] = mapped_column(Float)  # discovery fit 0-10
     reason: Mapped[str | None] = mapped_column(Text)  # LLM one-liner
+    # Discovery: the performer the suggestion is about. May be a support act, not the headliner.
+    subject: Mapped[str | None] = mapped_column(String(160))
     feedback: Mapped[str | None] = mapped_column(String(16))  # 'liked' | 'rejected'
     read_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
@@ -142,5 +144,25 @@ class PlaylistRun(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
+# Columns added after a table first shipped. `create_all` never alters an existing table, so a local
+# database created by an older version would break. This stopgap only ADDs missing nullable columns
+# (SQLite dev). A deployed database needs real migrations (Alembic) first; see PLAN.md.
+ADDED_COLUMNS = {("notifications", "subject"): "VARCHAR(160)"}
+
+
+def add_missing_columns(bind) -> list[str]:
+    from sqlalchemy import inspect, text
+
+    insp = inspect(bind)
+    added = []
+    for (table, column), ddl_type in ADDED_COLUMNS.items():
+        if insp.has_table(table) and column not in {c["name"] for c in insp.get_columns(table)}:
+            with bind.begin() as conn:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl_type}"))
+            added.append(f"{table}.{column}")
+    return added
+
+
 def init_db() -> None:
     Base.metadata.create_all(engine)
+    add_missing_columns(engine)

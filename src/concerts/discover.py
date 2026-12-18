@@ -61,8 +61,31 @@ def _recent_identical_run(session: Session, user: User, input_hash: str, now: da
     )
 
 
-def store_picks(session: Session, user: User, result: RankResult) -> int:
-    """Insert discovery notifications that do not exist yet. Idempotent and race-safe."""
+def fill_subjects(session: Session, user: User, candidates: list[Candidate]) -> int:
+    """Set `subject` on this user's discovery rows that predate the column. Candidates are
+    deterministic, so the artist each suggestion was about can be recomputed without the model."""
+    by_event = {c.event_id: c.artist for c in candidates}
+    rows = session.scalars(
+        select(Notification).where(
+            Notification.user_id == user.id,
+            Notification.kind == KIND,
+            Notification.subject.is_(None),
+            Notification.event_id.in_(list(by_event) or [-1]),
+        )
+    ).all()
+    for n in rows:
+        n.subject = by_event[n.event_id][:160]
+    if rows:
+        session.commit()
+    return len(rows)
+
+
+def store_picks(
+    session: Session, user: User, result: RankResult, subjects: dict[int, str] | None = None
+) -> int:
+    """Insert discovery notifications that do not exist yet. Idempotent and race-safe.
+    `subjects` maps event_id to the performer each pick is about (it may be a support act)."""
+    subjects = subjects or {}
     wanted = {p.event_id: p for p in result.picks}
     for _ in range(2):
         existing = set(
@@ -83,6 +106,7 @@ def store_picks(session: Session, user: User, result: RankResult) -> int:
                     kind=KIND,
                     score=round(p.score * 10, 1),
                     reason=p.reason,
+                    subject=(subjects.get(p.event_id) or "")[:160] or None,
                 )
             )
         try:
@@ -112,6 +136,8 @@ def run_for_user(
     if not candidates:
         return UserOutcome(user.id, None, skipped="no candidates in the window")
 
+    if not dry_run:
+        fill_subjects(session, user, candidates)  # cheap, no model: repairs rows made before `subject`
     if client is not None and not force and not dry_run:
         _, prompt_hash = load_prompt()
         input_hash = fingerprint(prompt_hash, build_user_message(profile, candidates, max_picks))
@@ -121,7 +147,7 @@ def run_for_user(
     result = rank(client, profile, candidates, max_picks=max_picks)
     if dry_run:
         return UserOutcome(user.id, result, candidates=candidates)
-    stored = store_picks(session, user, result)
+    stored = store_picks(session, user, result, {c.event_id: c.artist for c in candidates})
     session.add(
         DiscoveryRun(
             user_id=user.id,

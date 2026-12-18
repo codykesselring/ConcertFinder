@@ -25,7 +25,7 @@ def test_attribution_is_always_shown_even_when_empty():
 def test_ticket_url_is_rendered_unmodified_with_nofollow():
     html = render_alerts([alert()])
     assert 'href="https://tix.example/1?utm_source=jambase"' in html
-    assert 'rel="nofollow noopener">tickets' in html
+    assert 'rel="nofollow noopener">Tickets' in html
 
 
 def test_untrusted_text_is_escaped():
