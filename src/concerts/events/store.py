@@ -26,7 +26,10 @@ def upsert_events(session: Session, events: Iterable[RawEvent]) -> tuple[int, in
         except StopIteration:
             break
         except Exception:
-            session.commit()  # keep what we have; the caller still sees the failure
+            try:
+                session.commit()  # keep what we have
+            except Exception:
+                session.rollback()  # a failing commit must not hide the provider's error
             raise
         row = session.scalar(select(Event).where(
             Event.source == ev.source, Event.source_id == ev.source_id))

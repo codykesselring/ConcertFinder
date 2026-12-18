@@ -34,17 +34,12 @@ Spotify returned **no genres** for any artist. Genre matching needs another sour
 4. Genre enrichment (MusicBrainz or Last.fm), then the discovery agent (Phase 5, the only LLM stage), then the playlist builder (Phase 6), then scheduling (Phase 7).
 
 ## Open items / housekeeping
-- **Rotate the Spotify client secret** (it was pasted into chat) and put the new value only in `.env`.
-- **Delete `client_id_secret.txt`** from the project folder (plaintext credentials; gitignored but still on disk).
-- Repo is **public**. Never commit `.env`, tokens or keys. Scan staged files before every push.
-- Unused repo secret `ANTHROPIC_API_KEY` can be deleted: `gh secret delete ANTHROPIC_API_KEY --repo codykesselring/ConcertFinder`.
+- Repo is **public**. Never commit `.env`, tokens or keys. Scan staged files before every push. Machine-specific and credential-handling notes live in the gitignored `STATUS.local.md`.
 - Minor review follow-ups not yet done: strip the BOM from `tests/test_profile.py`; widen the stale-profile fallback to also catch `KeyError`/`ValueError` (with a test); consider making `?refresh=1` a POST.
-- If the reviewer token ever returns `401 Invalid bearer token`: re-run `claude setup-token`, paste the browser code into the terminal, and store the **final printed token** (not the browser code) with `gh secret set CLAUDE_CODE_OAUTH_TOKEN`.
-- Local dev server may still be running on 127.0.0.1:8000 (a python pair, started 2026-12-16 5:51 PM, pre-dating the profiler merge). Restart it to pick up the new dashboard.
+- Attribution ("Concert data by JamBase", unmodified ticket links, `rel="nofollow"`) must ship with the first UI that shows events, and event/venue text and URLs must be HTML-escaped.
 
 ## How to run
 - Python 3.12 venv in `.venv`; `pip install -r requirements.txt`; copy `.env.example` to `.env` and fill in.
 - Server: `$env:PYTHONPATH="src"; .\.venv\Scripts\python.exe -m uvicorn concerts.main:app --port 8000`
 - Tests: `.\.venv\Scripts\python.exe -m pytest -q`
-- Pushing from the agent shell needs `$env:GIT_TERMINAL_PROMPT="1"; $env:GCM_INTERACTIVE="true"`. `gh` lives at `C:\Program Files\GitHub CLI`, git at `C:\Program Files\Git\cmd` (add both to PATH in new shells).
 - Workflow: one branch + PR per change; scan staged files for secrets first; the owner merges.
