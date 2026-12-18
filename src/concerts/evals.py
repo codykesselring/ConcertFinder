@@ -23,9 +23,9 @@ from .llm import ClaudeCliClient, LlmClient
 from .ranker import MAX_EXPLORE_PICKS, RankResult, build_user_message, fallback_picks, rank
 
 GOLDEN = Path(__file__).resolve().parents[2] / "evals" / "discovery_golden.json"
-HEDGE = re.compile(
-    r"unverified|unknown|not verified|unfamiliar|limited|loosely|partly|can't verify|no info", re.I
-)
+# Phrases the prompt tells the model to use for artists it cannot vouch for. Deliberately not loose
+# words like "limited" or "partly", which an invented description could contain by accident.
+HEDGE = re.compile(r"unverified|not verified|can.t verify|sound (is )?unknown|unfamiliar|no info", re.I)
 
 
 @dataclass
