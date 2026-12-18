@@ -18,9 +18,18 @@ def session():
 
 
 def ev(sid="jambase:1", performers=("Headliner", "Opener"), venue="Venue"):
-    return RawEvent(source="jambase", source_id=sid, name="Show", starts_at=datetime(2026, 5, 1, 20),
-                    performers=list(performers), venue=venue, city="Seattle", lat=1.0, lon=2.0,
-                    url="https://tix.example")
+    return RawEvent(
+        source="jambase",
+        source_id=sid,
+        name="Show",
+        starts_at=datetime(2026, 5, 1, 20),
+        performers=list(performers),
+        venue=venue,
+        city="Seattle",
+        lat=1.0,
+        lon=2.0,
+        url="https://tix.example",
+    )
 
 
 def test_insert_creates_event_and_performers(session):
@@ -28,7 +37,9 @@ def test_insert_creates_event_and_performers(session):
     e = session.scalar(select(Event))
     assert e.artist_name == "Headliner" and e.artist_norm == "headliner"
     assert [(p.name, p.is_headliner) for p in sorted(e.performers, key=lambda p: p.id)] == [
-        ("Headliner", True), ("Opener", False)]
+        ("Headliner", True),
+        ("Opener", False),
+    ]
 
 
 def test_upsert_is_idempotent_and_updates_in_place(session):
@@ -43,8 +54,8 @@ def test_upsert_is_idempotent_and_updates_in_place(session):
 def test_event_without_performers_shows_title_but_never_matches(session):
     upsert_events(session, [ev(performers=())])
     e = session.scalar(select(Event))
-    assert e.artist_name == "Show"      # display only
-    assert e.artist_norm == ""          # empty match key: cannot match any artist
+    assert e.artist_name == "Show"  # display only
+    assert e.artist_norm == ""  # empty match key: cannot match any artist
     assert session.query(EventPerformer).count() == 0
 
 

@@ -3,6 +3,7 @@
 `compute_profile` is a pure function (easy to test). `refresh_profile` does the I/O and
 caches the result on the user row. No LLM is used here.
 """
+
 from __future__ import annotations
 
 import re
@@ -49,13 +50,16 @@ def compute_profile(top_by_range: dict[str, list[dict]], followed: list[dict]) -
     artists: dict[str, dict] = {}
 
     def entry(a: dict) -> dict:
-        return artists.setdefault(a["id"], {
-            "name": a["name"],
-            "norm": normalize_name(a["name"]),
-            "genres": list(a.get("genres") or []),  # Spotify may omit genres; tolerate that
-            "weight": 0.0,
-            "followed": False,
-        })
+        return artists.setdefault(
+            a["id"],
+            {
+                "name": a["name"],
+                "norm": normalize_name(a["name"]),
+                "genres": list(a.get("genres") or []),  # Spotify may omit genres; tolerate that
+                "weight": 0.0,
+                "followed": False,
+            },
+        )
 
     for term, items in top_by_range.items():
         tw = TERM_WEIGHTS.get(term, 1.0)

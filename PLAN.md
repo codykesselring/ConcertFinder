@@ -94,8 +94,17 @@ Resolve chosen artists via Spotify search, fetch top tracks (verify the endpoint
 ### Phase 7: Orchestration and feedback
 Pipeline runs stages in order; one failing stage must not stop the rest. Weekly schedule. Digest links the playlist and show dates. "Not for me" feedback feeds `rejected` and the eval set.
 
+## Decision: how the discovery agent runs (decided 2026-12-17)
+The owner is on a Claude subscription, so the LLM stage runs **as a scheduled batch job** (weekly), not per-request from the web app. The job runs Claude Code on the subscription, either as a scheduled Claude Code task/routine or as a cron GitHub Actions workflow using the subscription OAuth token (the same mechanism as the PR reviewer). The job writes validated results (scores, reasons, versions) to the database; the web app only reads them.
+
+Consequences to design for:
+- **Shared storage:** a scheduled job running on GitHub's or Anthropic's infrastructure cannot reach a local SQLite file. Before Phase 5, pick a reachable store (hosted Postgres such as a free tier, or the job runs on the owner's machine via Task Scheduler). Record the choice here.
+- **Subscription limits:** batch size and run frequency must fit the plan's usage limits; the per-run budget guard in the standards applies to tokens/turns, not dollars. Cache results so unchanged inputs are never re-scored.
+- **No interactive approval:** the scheduled agent runs unattended, so it gets read-only data access and no write tools beyond returning its JSON; plain code validates and stores the output.
+- Evals still run in CI against the golden set when prompts change, using the same subscription mechanism only if usage allows; otherwise run them manually before merging prompt changes.
+
 ## Open questions
-- **LLM access for the discovery agent:** the owner uses a Claude subscription, not a paid API key. Options to resolve before Phase 5: run the stage through Claude Code (subscription) on a schedule, use the subscription OAuth token the same way the PR reviewer does, or add a small API budget. Pick one and record it here.
+- Where the shared database lives (see above).
 - Whether to add SeatGeek (pending approval) as a second event provider.
 
 ## Rules for the agent

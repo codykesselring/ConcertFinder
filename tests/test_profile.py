@@ -1,12 +1,17 @@
-﻿from datetime import timedelta
+from datetime import timedelta
 
 import httpx
 import pytest
 
 from concerts import profile as prof
 from concerts import spotify
-from concerts.profile import (FOLLOW_BONUS, compute_profile, normalize_name,
-                              refresh_profile, top_artists_by_weight)
+from concerts.profile import (
+    FOLLOW_BONUS,
+    compute_profile,
+    normalize_name,
+    refresh_profile,
+    top_artists_by_weight,
+)
 
 
 class FakeSession:

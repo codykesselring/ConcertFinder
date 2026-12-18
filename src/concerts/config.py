@@ -5,7 +5,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     database_url: str = "sqlite:///./concerts.db"
-    session_secret: str = "dev-only-change-me"
+    # No guessable default: if unset, main.py generates a random per-process key (sessions reset on restart).
+    session_secret: str = ""
     token_encryption_key: str = ""
 
     spotify_client_id: str = ""
