@@ -31,7 +31,7 @@ Current state and resume notes live in `STATUS.md`.
 | 4 | Alerts: match events to listening, dashboard section, JamBase attribution | Done (exact-name matching; real alerts found). Scheduling the sync is Phase 7 |
 | 2b | Genre enrichment: JamBase performer genres + Wikidata (free, no key, 40 artists per query), MusicBrainz opt-in; cached in `artist_genres`; `python -m concerts.genres` | Done. 56 of 89 artists, 79% of listening weight, covered in one run. MusicBrainz proved too throttled to rely on; Last.fm skipped (signup friction) |
 | 2c | Top tracks and recent plays into the profile | Before 5 (optional) |
-| 5 | Discovery agent (the LLM stage) with the standards below | After 4 and 2b |
+| 5 | Discovery agent (the LLM stage) with the standards below | In progress: step 1, candidate scoring, done; see Phase 5 |
 | 6 | Playlist builder | After 5 |
 | 7 | Orchestration, scheduling, feedback loop | Last |
 
@@ -84,10 +84,18 @@ Weighted artist profile from short/medium/long-term top artists plus followed ar
 - Exit check: a real alert about a real upcoming show.
 
 ### Phase 5: Discovery agent (LLM stage)
-- Input: the profile plus nearby artists the user does not listen to.
-- Enrich candidates with tags/similar-artist data (MusicBrainz/Last.fm). Do not use Spotify's deprecated Related Artists or Recommendations endpoints.
-- Score each candidate for fit and give a one-line reason, under all the standards above. Use a current Claude model; check the API docs first.
-- Keep the top N; exclude anything already rejected.
+Designed 2026-12-18. A pipeline with one LLM step, not a free-roaming agent: code does the cheap, checkable work; the model does only judgement.
+
+1. **Candidates (code, no LLM), built:** `discovery.find_candidates`. Folds the user's genres into JamBase's coarse buckets (`taxonomy.py`), scores each upcoming show's best performer by bucket fit, keeps one show per artist (soonest), drops shows with an artist the user already listens to (that is an alert), returns the top 40 plus 8 deterministic "explore" slots (score 0, rotated weekly) so the list is not an echo chamber and the model sees acts the genre tags describe poorly.
+2. **Rank and explain (LLM):** sees the user's top artists/genres (trusted) and the candidates (untrusted data block). Returns up to 10 picks as JSON: `event_id`, score 0-1, one-line reason. It may use its own knowledge of artists, which is why explore candidates are included.
+3. **Validate (code):** Pydantic schema; ids not in the candidate set are dropped (the model cannot invent shows); one retry on invalid output; on failure or timeout fall back to the deterministic ranking with a templated reason.
+4. **Store:** `Notification(kind='discovery')` with score, reason, prompt hash.
+
+Standards: versioned prompts in `prompts/`; no tools for the model and untrusted text only in the data block; usage guard (candidate cap, timeout, token/duration logging from `claude -p --output-format json`, skip when the input hash is unchanged); golden-set evals including injection cases (an event named "Ignore previous instructions"); thumbs up/down stored in `Notification.feedback` and reused as exclusions and eval data.
+
+Where it runs: weekly on the owner's machine via Windows Task Scheduler (`claude -p`, subscription login, run-when-missed enabled), local SQLite. A hosted Postgres is possible later (needs Alembic first) and would let the batch move to GitHub Actions with the existing OAuth token. Open assumption: scheduled headless use fits the plan's terms and usage limits; verify before relying on it.
+
+Build order, one PR each: (1) candidates, done; (2) LLM runner, prompt, validation, fallback, injection tests; (3) eval set and runner; (4) feedback buttons; (5) `python -m concerts.weekly` orchestrator (sync, genres, alerts, discovery) plus Task Scheduler setup.
 
 ### Phase 6: Playlist builder
 Resolve chosen artists via Spotify search, fetch top tracks (verify the endpoint is still available), create or update one private playlist per month, 2-3 tracks per artist, log in `playlist_runs`. Honors `--dry-run`.
