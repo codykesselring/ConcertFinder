@@ -1,7 +1,7 @@
 """Multi-user schema. SQLite for local dev, Postgres in production (set DATABASE_URL)."""
 from datetime import datetime
 
-from sqlalchemy import (JSON, DateTime, Float, ForeignKey, Integer, String,
+from sqlalchemy import (JSON, Boolean, DateTime, Float, ForeignKey, Integer, String,
                         Text, UniqueConstraint, create_engine)
 from sqlalchemy.orm import (DeclarativeBase, Mapped, mapped_column, relationship,
                             sessionmaker)
@@ -47,7 +47,20 @@ class Event(Base):
     lon: Mapped[float | None] = mapped_column(Float)
     starts_at: Mapped[datetime] = mapped_column(DateTime, index=True)
     url: Mapped[str | None] = mapped_column(Text)
+    performers: Mapped[list["EventPerformer"]] = relationship(
+        cascade="all, delete-orphan", back_populates="event")
     __table_args__ = (UniqueConstraint("source", "source_id"),)
+
+
+class EventPerformer(Base):
+    """Every act on an event's bill (artist_name on Event is just the headliner)."""
+    __tablename__ = "event_performers"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    event_id: Mapped[int] = mapped_column(ForeignKey("events.id"), index=True)
+    name: Mapped[str] = mapped_column(String(256))
+    norm: Mapped[str] = mapped_column(String(256), index=True)  # profile.normalize_name
+    is_headliner: Mapped[bool] = mapped_column(Boolean, default=False)
+    event: Mapped[Event] = relationship(back_populates="performers")
 
 
 class Notification(Base):

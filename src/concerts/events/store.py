@@ -1,0 +1,39 @@
+"""Persist provider events into the shared `events` / `event_performers` tables."""
+from __future__ import annotations
+
+from typing import Iterable
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..db import Event, EventPerformer
+from ..profile import normalize_name
+from .base import RawEvent
+
+
+def upsert_events(session: Session, events: Iterable[RawEvent]) -> tuple[int, int]:
+    """Insert new events and update existing ones (matched on source + source_id).
+
+    Returns (created, updated). Performers are replaced wholesale on update, since lineups change.
+    """
+    created = updated = 0
+    for ev in events:
+        row = session.scalar(select(Event).where(
+            Event.source == ev.source, Event.source_id == ev.source_id))
+        headliner = ev.performers[0] if ev.performers else ev.name
+        if row is None:
+            row = Event(source=ev.source, source_id=ev.source_id)
+            session.add(row)
+            created += 1
+        else:
+            updated += 1
+        row.artist_name = headliner
+        row.artist_norm = normalize_name(headliner)
+        row.venue, row.city, row.lat, row.lon = ev.venue, ev.city, ev.lat, ev.lon
+        row.starts_at, row.url = ev.starts_at, ev.url
+        row.performers = [
+            EventPerformer(name=p, norm=normalize_name(p), is_headliner=(i == 0))
+            for i, p in enumerate(ev.performers)
+        ]
+    session.commit()
+    return created, updated
