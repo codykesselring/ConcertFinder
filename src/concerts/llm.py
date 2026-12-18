@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Protocol
 
 
@@ -40,9 +41,22 @@ class LlmClient(Protocol):
     ) -> LlmResult: ...
 
 
+def find_claude() -> str | None:
+    """The `claude` executable: PATH first, then the standard per-user install folder. A scheduled
+    task may not inherit the interactive shell's PATH, so the fallback matters for unattended runs."""
+    found = shutil.which("claude")
+    if found:
+        return found
+    for name in ("claude.exe", "claude"):
+        candidate = Path.home() / ".local" / "bin" / name
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
 class ClaudeCliClient:
     def __init__(self, binary: str | None = None, model: str | None = None, runner=subprocess.run):
-        self._binary = binary or shutil.which("claude")
+        self._binary = binary or find_claude()
         self._model = model
         self._run = runner
 
