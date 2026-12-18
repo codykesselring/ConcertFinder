@@ -88,6 +88,18 @@ def callback(request: Request, code: str = "", state: str = "", session=Depends(
     return RedirectResponse("/dashboard")
 
 
+def shows_section(session, user: User, profile: dict) -> str:
+    """HTML for the user's show alerts. DB-only (events were synced earlier); a failure here must
+    never take down the rest of the dashboard, so it degrades to a notice."""
+    try:
+        refresh_alerts(session, user, profile)
+        return render_alerts(upcoming_alerts(session, user))
+    except Exception:
+        log.exception("alert matching failed")
+        session.rollback()
+        return "<p><em>Could not load show alerts right now.</em></p>"
+
+
 @app.get("/dashboard", response_class=HTMLResponse)
 def dashboard(request: Request, session=Depends(db)):
     uid = request.session.get("user_id")
@@ -117,16 +129,9 @@ def dashboard(request: Request, session=Depends(db)):
             "so genre-based matching will rely on other sources.</em></p>"
         )
     )
-    try:  # DB-only matching against already-synced events; a failure must not hide the profile
-        refresh_alerts(session, user, profile)
-        shows = render_alerts(upcoming_alerts(session, user))
-    except Exception:
-        log.exception("alert matching failed")
-        session.rollback()
-        shows = "<p><em>Could not load show alerts right now.</em></p>"
     return (
         f"<h1>Hi {escape(user.display_name or '')}</h1>"
-        f"<h2>Shows near you from artists you listen to</h2>{shows}"
+        f"<h2>Shows near you from artists you listen to</h2>{shows_section(session, user, profile)}"
         f"<h2>Your top artists</h2><ol>{artists}</ol>"
         f"<h2>Your top genres</h2><ol>{genres}</ol>{genre_note}"
         f"<p><small>{len(profile['artists'])} artists in profile. "

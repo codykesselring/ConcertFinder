@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import argparse
 import logging
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
@@ -61,7 +63,13 @@ def sync_events(
     return SyncResult(created + updated, created, updated, False)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    provider: JamBaseProvider | None = None,
+    session_factory: Callable[[], AbstractContextManager[Session]] | None = None,
+) -> int:
+    """CLI entry point. `provider` and `session_factory` exist so tests need no network or real DB."""
     ap = argparse.ArgumentParser(description="Sync upcoming concerts into the database")
     ap.add_argument("--dry-run", action="store_true", help="fetch and report, but do not write")
     args = ap.parse_args(argv)
@@ -69,15 +77,17 @@ def main(argv: list[str] | None = None) -> int:
     logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per request is just noise
 
     try:
-        provider = JamBaseProvider(settings.jambase_api_key, settings.jambase_user_agent)
+        provider = provider or JamBaseProvider(settings.jambase_api_key, settings.jambase_user_agent)
         quota = provider.quota()
         remaining = quota.get("remainingCalls")
         print(f"JamBase plan={quota.get('plan')} remaining calls={remaining}")
         if remaining is not None and remaining < MIN_REMAINING_CALLS:
             print(f"Refusing to sync: fewer than {MIN_REMAINING_CALLS} calls remaining.")
             return 2
-        init_db()
-        with SessionLocal() as session:
+        if session_factory is None:
+            init_db()
+            session_factory = SessionLocal
+        with session_factory() as session:
             result = sync_events(
                 session,
                 provider,

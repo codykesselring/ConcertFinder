@@ -82,6 +82,32 @@ def test_past_events_and_events_beyond_lookahead_are_excluded(session):
     assert list(find_matches(session, user, profile_of("Kanye West"), now=NOW)) == [ok.id]
 
 
+def test_last_day_of_the_lookahead_window_is_included_but_the_day_after_is_not(session):
+    user = make_user(session, lookahead_days=30)
+    last = make_event(session, "last", ["Kanye West"], days=30, hours=21)  # 9pm on day 30
+    after = make_event(session, "after", ["Kanye West"], days=31, hours=0)  # just past the window
+    found = find_matches(session, user, profile_of("Kanye West"), now=NOW)
+    assert last.id in found and after.id not in found
+
+
+def test_concurrent_duplicate_insert_is_absorbed_not_raised(session, monkeypatch):
+    """Simulate losing a race: another request created the alert after our existence check."""
+    user = make_user(session)
+    e = make_event(session, "1", ["Kanye West"])
+    session.add(Notification(user_id=user.id, event_id=e.id, kind=KIND, score=1.0))
+    session.commit()
+
+    real, calls = session.scalars, {"n": 0}
+
+    def blind_first_lookup(stmt):
+        calls["n"] += 1
+        return iter([]) if calls["n"] == 1 else real(stmt)  # first check wrongly sees nothing
+
+    monkeypatch.setattr(session, "scalars", blind_first_lookup)
+    assert refresh_alerts(session, user, profile_of("Kanye West"), now=NOW) == 0  # no exception
+    assert session.query(Notification).count() == 1
+
+
 def test_tonights_show_still_counts_even_if_it_started_earlier_today(session):
     user = make_user(session)
     tonight = make_event(session, "t", ["Kanye West"], days=0, hours=8)  # 8am, now is 3pm

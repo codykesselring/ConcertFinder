@@ -105,6 +105,7 @@ Consequences to design for:
 
 ## Open questions
 - Where the shared database lives (see above).
+- **Migrations:** there is no migration tool. `create_all` only creates missing tables, so adding a column to an existing table (like `event_performers.genres`) needs a manual `ALTER TABLE` or a rebuild. Adopt Alembic before any deployed database exists.
 - Whether to add SeatGeek (pending approval) as a second event provider.
 
 ## Rules for the agent
