@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     spotify_client_secret: str = ""
     spotify_redirect_uri: str = "http://127.0.0.1:8000/auth/callback"
 
+    jambase_api_key: str = ""
+    jambase_user_agent: str = "ConcertFinder/0.1 (personal, non-commercial)"
     ticketmaster_api_key: str = ""
     lastfm_api_key: str = ""
     anthropic_api_key: str = ""
