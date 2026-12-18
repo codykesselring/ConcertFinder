@@ -1,0 +1,46 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git status*)",
+      "Bash(git diff*)",
+      "Bash(git log*)",
+      "PowerShell(git status*)",
+      "PowerShell(git diff*)",
+      "PowerShell(git log*)",
+      "PowerShell(.\\.venv\\Scripts\\ruff.exe *)",
+      "PowerShell(.\\.venv\\Scripts\\python.exe -m pytest*)"
+    ],
+    "deny": [
+      "Read(.env)",
+      "Read(.env.*)",
+      "Read(**/client_id_secret.txt)",
+      "Read(STATUS.local.md)",
+      "Edit(.env)",
+      "Edit(.env.*)",
+      "Bash(cat .env*)",
+      "Bash(type .env*)",
+      "PowerShell(Get-Content .env*)",
+      "PowerShell(type .env*)",
+      "PowerShell(cat .env*)",
+      "Bash(git push --force*)",
+      "Bash(git push -f*)",
+      "PowerShell(git push --force*)",
+      "PowerShell(git push -f*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python .claude/hooks/block_secrets.py",
+            "timeout": 30,
+            "statusMessage": "Checking for secrets..."
+          }
+        ]
+      }
+    ]
+  }
+}

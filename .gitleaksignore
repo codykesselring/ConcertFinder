@@ -1,0 +1,3 @@
+# Fingerprints (commit:file:rule:line) of reviewed false positives. Keep this list short and justified.
+# Fake value in a unit test of the secret-blocking hook; replaced in the next commit with a runtime-built string.
+0ea5aeb6ee58afcb4a8de7d215c06ef13aa35b99:tests/test_block_secrets.py:generic-api-key:86
