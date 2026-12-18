@@ -105,6 +105,8 @@ Consequences to design for:
 
 ## Open questions
 - Where the shared database lives (see above).
+- **Alert matching on dashboard load:** `/dashboard` runs `refresh_alerts` (DB-only, idempotent) on every GET. Fine for one user; when profiles or user counts grow, move it into the scheduled sync job and have the dashboard only read.
+- **Per-user location:** sync fetches events for the configured default location and matching considers every synced event, so "near you" is only true for users near that location. Before a second user in a different place, sync per distinct user location and filter alerts by distance.
 - **Migrations:** there is no migration tool. `create_all` only creates missing tables, so adding a column to an existing table (like `event_performers.genres`) needs a manual `ALTER TABLE` or a rebuild. Adopt Alembic before any deployed database exists.
 - Whether to add SeatGeek (pending approval) as a second event provider.
 

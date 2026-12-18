@@ -6,13 +6,16 @@ Matching is by normalized name, exact only. Fuzzy matching is deliberately not u
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, time, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from .db import Event, EventPerformer, Notification, User
+
+log = logging.getLogger(__name__)
 
 KIND = "listening_match"
 _CHUNK = 500  # stay under SQLite's bound-variable limit
@@ -85,6 +88,7 @@ def refresh_alerts(session: Session, user: User, profile: dict, *, now: datetime
             return len(new)
         except IntegrityError:
             session.rollback()
+    log.warning("refresh_alerts: gave up after repeated integrity errors for user %s", user.id)
     return 0
 
 
@@ -94,6 +98,7 @@ def upcoming_alerts(session: Session, user: User, *, now: datetime | None = None
     return list(
         session.scalars(
             select(Notification)
+            .options(selectinload(Notification.event))  # avoid one query per alert when rendering
             .join(Event, Event.id == Notification.event_id)
             .where(
                 Notification.user_id == user.id,
