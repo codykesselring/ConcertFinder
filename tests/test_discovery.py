@@ -23,6 +23,14 @@ def test_fine_genres_fold_into_coarse_buckets():
     assert buckets_for("quantum polka") == set()
 
 
+def test_ambiguous_words_are_anchored():
+    assert buckets_for("dance pop") == {"pop"}  # not edm just because of 'dance'
+    assert buckets_for("dance rock") == {"rock"}
+    assert "edm" in buckets_for("dance") and "edm" in buckets_for("dance electronic")
+    assert buckets_for("roots reggae") == {"reggae"}  # not americana
+    assert buckets_for("roots rock") == {"rock", "americana"}
+
+
 def test_jambase_slugs_map_to_their_own_bucket():
     assert buckets_for("hip-hop-rap") == {"hip-hop-rap"}
     assert buckets_for("rhythm-and-blues-soul") == {"rhythm-and-blues-soul"}
@@ -140,6 +148,13 @@ def test_explore_slots_are_zero_score_flagged_deterministic_and_rotate_weekly(se
     ]
     next_week = find_candidates(session, user, HIPHOP_FAN, now=NOW + timedelta(days=7), explore=4)
     assert {c.event_id for c in a if c.explore} != {c.event_id for c in next_week if c.explore}
+
+
+def test_a_performer_without_genres_does_not_hide_a_scored_co_performer(session):
+    user = make_user(session)
+    ev = make_event(session, "1", [("Opener", "opener", None), ("Rap Act", "rap act", ["hip-hop-rap"])])
+    got = find_candidates(session, user, HIPHOP_FAN, now=NOW, explore=0)
+    assert [c.event_id for c in got] == [ev.id] and got[0].artist == "Rap Act"
 
 
 def test_events_without_performers_are_skipped(session):

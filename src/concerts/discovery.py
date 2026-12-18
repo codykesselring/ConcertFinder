@@ -108,7 +108,7 @@ def find_candidates(
 
     ranked = sorted(best_per_artist.values(), key=lambda c: (-c.score, c.starts_at, c.event_id))
     chosen = [c for c in ranked if c.score > 0][:top]
-    rest = [c for c in ranked if c not in chosen and c.score == 0]
+    rest = [c for c in ranked if c.score == 0]  # disjoint from `chosen`, which only holds score > 0
     rest.sort(key=lambda c: _explore_key(c.event_id, now))
     for c in rest[:explore]:
         c.explore = True

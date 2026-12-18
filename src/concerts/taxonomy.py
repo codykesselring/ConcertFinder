@@ -28,7 +28,7 @@ BUCKET_RULES: list[tuple[str, re.Pattern[str]]] = [
         (
             "edm",
             r"\b(edm|electronic|electro|house|techno|trance|dubstep|drum and bass|dnb|bass|breakbeat"
-            r"|future bass|hardstyle|rave|dance|idm|ambient)\b|electro house",
+            r"|future bass|hardstyle|rave|idm|ambient)\b|\bdance\b(?! (pop|rock|punk))|electro house",
         ),
         ("indie", r"\bindie\b|\balt(ernative)? rock\b|\bshoegaze\b|\bdream pop\b"),
         ("rock", r"\brock\b|\bgrunge\b"),
@@ -36,7 +36,7 @@ BUCKET_RULES: list[tuple[str, re.Pattern[str]]] = [
         ("metal", r"\bmetal\b|metalcore|deathcore|grindcore"),
         ("folk", r"\bfolk\b|singer songwriter"),
         ("country-music", r"\bcountry\b|honky tonk|outlaw"),
-        ("americana", r"americana|\broots\b"),
+        ("americana", r"americana|\broots rock\b"),
         ("bluegrass", r"bluegrass"),
         ("jazz", r"\bjazz\b|bebop|\bswing\b"),
         ("blues", r"(?<!rhythm and )\bblues\b"),
