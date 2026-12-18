@@ -48,11 +48,14 @@ FORBIDDEN_NAME_GLOBS = [
 ALLOWED_NAMES = {".env.example", ".env.sample", ".env.template"}
 FORBIDDEN_DIR_PREFIXES = [".venv/"]
 
+URL_WITH_PASSWORD = re.compile(r"[a-z][a-z0-9+.\-]*://[^/\s:@]+:([^/\s:@]{4,})@", re.IGNORECASE)
+
 # Well-known credential shapes. (rule name, pattern)
 PATTERNS = [
     ("anthropic-api-key", re.compile(r"sk-ant-[A-Za-z0-9_\-]{20,}")),
     ("aws-access-key-id", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("github-token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b")),
+    ("password-in-url", URL_WITH_PASSWORD),  # e.g. a DATABASE_URL with credentials
     ("private-key-block", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |)PRIVATE KEY-----")),
     (
         "long-quoted-secret-assignment",
@@ -62,6 +65,7 @@ PATTERNS = [
     ),
 ]
 PLACEHOLDER_HINTS = ("example", "changeme", "change-me", "placeholder", "your", "xxxx", "<", "test-key")
+UNSCANNABLE = "\x00unscannable\x00"  # sentinel line for files we could not read
 
 SECRET_NAME = re.compile(r"(?:KEY|SECRET|TOKEN|PASSWORD)$", re.IGNORECASE)
 MIN_ENV_SECRET_LEN = 12  # shorter values (true, 8000, ...) would match innocent text
@@ -110,16 +114,23 @@ def load_env_secrets(env_path: Path) -> list[str]:
         value = value.strip().strip("'\"")
         if SECRET_NAME.search(name.strip()) and len(value) >= MIN_ENV_SECRET_LEN:
             values.append(value)
+        m = URL_WITH_PASSWORD.search(value)  # DATABASE_URL etc.: the password part is the secret
+        if m and len(m.group(1)) >= 6:
+            values.append(m.group(1))
     return values
 
 
 def added_lines(diff: str) -> list[tuple[str, str]]:
     """(file, line) for every line a unified diff adds."""
-    out, current = [], "?"
+    out, current, in_header = [], "?", False
     for line in diff.splitlines():
-        if line.startswith("+++ "):
+        if line.startswith("diff --git"):
+            in_header = True  # ---/+++ lines until the first hunk are headers, not content
+        elif in_header and line.startswith("+++ "):
             current = line[4:].removeprefix("b/")
-        elif line.startswith("+") and not line.startswith("+++"):
+        elif line.startswith("@@"):
+            in_header = False
+        elif not in_header and line.startswith("+"):
             out.append((current, line[1:]))
     return out
 
@@ -128,6 +139,9 @@ def scan_lines(lines: list[tuple[str, str]], env_secrets: list[str]) -> list[tup
     """Return (file, rule) findings. Never includes the matched text."""
     findings: set[tuple[str, str]] = set()
     for file, text in lines:
+        if text == UNSCANNABLE:
+            findings.add((file, "file-too-large-or-unreadable-to-scan"))
+            continue
         for secret in env_secrets:
             if secret in text:
                 findings.add((file, "value-from-local-env-file"))
@@ -135,7 +149,7 @@ def scan_lines(lines: list[tuple[str, str]], env_secrets: list[str]) -> list[tup
             m = pattern.search(text)
             if not m:
                 continue
-            if rule == "long-quoted-secret-assignment":
+            if rule in ("long-quoted-secret-assignment", "password-in-url"):
                 value = m.group(1).lower()
                 if any(h in value for h in PLACEHOLDER_HINTS) or len(set(value)) < 6:
                     continue
@@ -172,7 +186,7 @@ def collect(
             # Scanning only the latest commit would miss secrets in earlier commits of the push.
             return [], [], "could not find the merge-base with origin/main (try `git fetch origin`)"
         code, diff = git(["diff", "-U0", "--no-color", base.strip(), "HEAD"])
-        _, names = git(["diff", "--name-only", base.strip(), "HEAD"])
+        _, names = git(["diff", "--name-only", "--diff-filter=d", base.strip(), "HEAD"])
         if code != 0:
             return [], [], "could not compute the outgoing diff"
         return [n for n in names.splitlines() if n], added_lines(diff), None
@@ -184,7 +198,8 @@ def collect(
     )
     if code != 0:
         return [], [], "could not compute the working-tree diff"
-    _, names = git(["diff", "--name-only", base] if has_head else ["diff", "--name-only", "--cached"])
+    name_args = ["diff", "--name-only", "--diff-filter=d"]  # deleting a bad file is the fix, not a leak
+    _, names = git(name_args + [base] if has_head else name_args + ["--cached"])
     paths += [n for n in names.splitlines() if n]
     lines += added_lines(diff)
 
@@ -193,7 +208,9 @@ def collect(
     for path in (u for u in untracked.splitlines() if u):
         paths.append(path)
         text = read(path)
-        if text:
+        if text is None:  # too large or unreadable: never silently skip
+            lines.append((path, UNSCANNABLE))
+        else:
             lines += _lines_of_text(path, text)
     return paths, lines, None
 

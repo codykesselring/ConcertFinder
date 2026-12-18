@@ -31,7 +31,7 @@ def fake_git(diff="", names="", untracked="", fail=False):
 
 
 def diff_adding(file, line):
-    return f"+++ b/{file}\n@@ -0,0 +1 @@\n+{line}\n"
+    return f"diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -0,0 +1 @@\n+{line}\n"
 
 
 def payload(cmd):
@@ -129,6 +129,32 @@ def test_scan_flag_reports_clean_tree(capsys):
 def test_scan_flag_blocks_when_a_secret_is_present(capsys):
     git = fake_git(diff=diff_adding("a.py", f'k = "{FAKE_KEY}"'), names="a.py\n")
     assert hook.main(["--scan"], "", git=git, read=lambda p: None) == 2
+
+
+def test_added_line_starting_with_plus_plus_is_still_scanned():
+    diff = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -0,0 +1 @@\n++" + f'k = "{FAKE_KEY}"\n'
+    assert hook.scan_lines(hook.added_lines(diff), []) == [("a.py", "anthropic-api-key")]
+
+
+def test_unreadable_untracked_file_blocks_instead_of_being_skipped():
+    git = fake_git(untracked="huge.bin\n")
+    reasons = hook.evaluate("commit", git, lambda p: None, [])
+    assert any("huge.bin" in r and "unreadable" in r for r in reasons)
+
+
+def test_password_in_database_url_is_caught_and_placeholder_is_not():
+    pw = "Rt7" + "mQ2xZ9pL"
+    assert hook.scan_lines([("c.py", f"url = 'postgresql://app:{pw}@db.internal/x'")], []) == [
+        ("c.py", "password-in-url")
+    ]
+    assert hook.scan_lines([("c.md", "postgresql://user:your-password@host/db")], []) == []
+
+
+def test_env_database_url_password_value_is_collected(tmp_path):
+    pw = "Rt7" + "mQ2xZ9pL"
+    env = tmp_path / ".env"
+    env.write_text(f"DATABASE_URL=postgresql://app:{pw}@db/x\n")
+    assert hook.load_env_secrets(env) == [pw]
 
 
 def test_force_add_is_always_blocked():
