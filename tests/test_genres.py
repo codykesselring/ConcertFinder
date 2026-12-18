@@ -127,6 +127,21 @@ def test_client_gives_up_with_a_clean_error_when_throttled_persistently():
     assert max(sleeps) <= 30.0  # Retry-After is capped
 
 
+def test_unparseable_name_is_no_match_for_that_artist_not_a_failure():
+    assert mb(lambda r: httpx.Response(400), []).find("Bad\\Name").status == "no_match"
+
+
+def test_special_characters_are_stripped_from_the_query():
+    seen = {}
+
+    def handler(req):
+        seen["q"] = req.url.params["query"]
+        return httpx.Response(200, json={"artists": []})
+
+    mb(handler, []).find('A\\B "C"')
+    assert seen["q"] == 'artist:"A B  C "'
+
+
 def test_client_wraps_transport_errors():
     def handler(req):
         raise httpx.ConnectError("boom", request=req)

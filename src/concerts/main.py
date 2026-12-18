@@ -109,12 +109,16 @@ def dashboard(request: Request, session=Depends(db)):
         return RedirectResponse("/")
     try:
         profile = refresh_profile(session, user, force=request.query_params.get("refresh") == "1")
-        profile = with_genres(session, profile)  # cached genres only; never a network call here
     except Exception as e:  # surface the failure instead of a blank page
         return HTMLResponse(
             f"<h1>Hi {escape(user.display_name or '')}</h1><p>Spotify call failed: {escape(str(e))}</p>",
             status_code=502,
         )
+    try:  # cached genres only, never a network call; a cache problem must not blank the dashboard
+        profile = with_genres(session, profile)
+    except Exception:
+        log.exception("genre cache read failed")
+        session.rollback()
     artists = "".join(
         f"<li>{escape(a['name'])}{' (following)' if a['followed'] else ''} "
         f"<small>{escape(', '.join(a['genres'][:3]))}</small></li>"

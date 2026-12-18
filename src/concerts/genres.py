@@ -5,7 +5,7 @@ Spotify (dev mode) returns no genres, so genres come from, in order:
   2. MusicBrainz artist tags (free, no key, strictly rate limited: ~1 request/second).
 
 Results are cached in the shared `artist_genres` table. Lookups only happen in the batch CLI
-(`python -m concerts.enrich`), never on a page load. The dashboard just reads the cache.
+(`python -m concerts.genres`), never on a page load. The dashboard just reads the cache.
 
 Matching is conservative: a MusicBrainz hit is used only if its name equals the artist's
 normalized name and it is not ambiguous with another equally-scored artist. Wrong genres would
@@ -123,7 +123,8 @@ class MusicBrainzClient:
         self._last = time.monotonic()
 
     def find(self, name: str) -> Lookup:
-        query = {"query": f'artist:"{name.replace(chr(34), " ")}"', "fmt": "json", "limit": "5"}
+        phrase = name.replace("\\", " ").replace('"', " ")  # inside a Lucene phrase only \ and " are special
+        query = {"query": f'artist:"{phrase}"', "fmt": "json", "limit": "5"}
         for attempt in range(1, self._max_attempts + 1):
             self._pace()
             try:
@@ -142,6 +143,10 @@ class MusicBrainzClient:
                     retry = 5.0
                 self._sleep(min(max(retry, 1.0) * attempt, MAX_WAIT))
                 continue
+            if (
+                resp.status_code == 400
+            ):  # a name MusicBrainz cannot parse is this artist's problem, not the run's
+                return Lookup("no_match", [])
             if resp.status_code != 200:
                 raise MusicBrainzError(f"MusicBrainz returned HTTP {resp.status_code}")
             try:
