@@ -47,7 +47,12 @@ def upsert_events(session: Session, events: Iterable[RawEvent]) -> tuple[int, in
         row.venue, row.city, row.lat, row.lon = ev.venue, ev.city, ev.lat, ev.lon
         row.starts_at, row.url = ev.starts_at, ev.url
         row.performers = [
-            EventPerformer(name=p, norm=normalize_name(p), is_headliner=(i == 0))
+            EventPerformer(
+                name=p,
+                norm=normalize_name(p),
+                is_headliner=(i == 0),
+                genres=ev.performer_genres.get(p) or None,
+            )
             for i, p in enumerate(ev.performers)
         ]
     session.commit()

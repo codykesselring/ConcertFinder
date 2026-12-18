@@ -7,10 +7,12 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import spotify
+from .alerts import refresh_alerts, upcoming_alerts
 from .config import settings
 from .db import SessionLocal, User, init_db
 from .profile import refresh_profile, top_artists_by_weight
 from .security import encrypt
+from .views import render_alerts
 
 log = logging.getLogger(__name__)
 
@@ -86,6 +88,18 @@ def callback(request: Request, code: str = "", state: str = "", session=Depends(
     return RedirectResponse("/dashboard")
 
 
+def shows_section(session, user: User, profile: dict) -> str:
+    """HTML for the user's show alerts. DB-only (events were synced earlier); a failure here must
+    never take down the rest of the dashboard, so it degrades to a notice."""
+    try:
+        refresh_alerts(session, user, profile)
+        return render_alerts(upcoming_alerts(session, user))
+    except Exception:
+        log.exception("alert matching failed")
+        session.rollback()
+        return "<p><em>Could not load show alerts right now.</em></p>"
+
+
 @app.get("/dashboard", response_class=HTMLResponse)
 def dashboard(request: Request, session=Depends(db)):
     uid = request.session.get("user_id")
@@ -117,9 +131,10 @@ def dashboard(request: Request, session=Depends(db)):
     )
     return (
         f"<h1>Hi {escape(user.display_name or '')}</h1>"
+        f"<h2>Shows near you from artists you listen to</h2>{shows_section(session, user, profile)}"
         f"<h2>Your top artists</h2><ol>{artists}</ol>"
         f"<h2>Your top genres</h2><ol>{genres}</ol>{genre_note}"
         f"<p><small>{len(profile['artists'])} artists in profile. "
         f'<a href="/dashboard?refresh=1">Refresh now</a></small></p>'
-        "<p>Alerts and suggestions will appear here.</p>"
+        "<p>Suggestions for new artists will appear here.</p>"
     )

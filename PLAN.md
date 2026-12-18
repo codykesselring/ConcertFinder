@@ -24,11 +24,11 @@ Current state and resume notes live in `STATUS.md`.
 | 0 | Spotify app, login, secrets handling | Done |
 | 1 | Scaffold: app, multi-user schema, encrypted tokens | Done |
 | 2 | Taste profiler: top + followed artists, weighted, cached | Done (tracks/recent plays and genre enrichment pending, see 2b) |
-| 3 | JamBase provider, parser, event storage | Built and tested on mocks; **not yet run live** |
+| 3 | JamBase provider, parser, event storage, `python -m concerts.sync` | Done, verified live (914 Seattle concerts, 10 calls per full sync) |
 | E1 | CI: tests, lint, secret scanning | Next |
 | E2 | Claude Code tooling: hooks, slash command, scoped permissions | After E1 |
-| 3b | Live JamBase check (single call), verify fields and `eventType` | Needs `JAMBASE_API_KEY` from the owner |
-| 4 | Alerts: match events to listening, inbox, JamBase attribution | After 3b (can be built on sample data first) |
+| 3b | Live JamBase check (single call), verify fields and `eventType` | Done: `eventType=concerts` works, all fields parse |
+| 4 | Alerts: match events to listening, dashboard section, JamBase attribution | Done (exact-name matching; real alerts found). Scheduling the sync is Phase 7 |
 | 2b | Top tracks and recent plays into the profile; genre enrichment | Before 5 |
 | 5 | Discovery agent (the LLM stage) with the standards below | After 4 and 2b |
 | 6 | Playlist builder | After 5 |
@@ -105,6 +105,9 @@ Consequences to design for:
 
 ## Open questions
 - Where the shared database lives (see above).
+- **Alert matching on dashboard load:** `/dashboard` runs `refresh_alerts` (DB-only, idempotent) on every GET. Fine for one user; when profiles or user counts grow, move it into the scheduled sync job and have the dashboard only read.
+- **Per-user location:** sync fetches events for the configured default location and matching considers every synced event, so "near you" is only true for users near that location. Before a second user in a different place, sync per distinct user location and filter alerts by distance.
+- **Migrations:** there is no migration tool. `create_all` only creates missing tables, so adding a column to an existing table (like `event_performers.genres`) needs a manual `ALTER TABLE` or a rebuild. Adopt Alembic before any deployed database exists.
 - Whether to add SeatGeek (pending approval) as a second event provider.
 
 ## Rules for the agent

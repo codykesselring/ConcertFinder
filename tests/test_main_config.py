@@ -28,6 +28,23 @@ def test_deployment_without_secret_fails_at_startup(monkeypatch):
         main.session_secret()
 
 
+def test_dashboard_shows_section_degrades_to_a_notice_when_alert_matching_fails(session, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("db hiccup")
+
+    monkeypatch.setattr(main, "refresh_alerts", boom)
+    html = main.shows_section(session, object(), {"artists": {}})
+    assert "Could not load show alerts" in html and "db hiccup" not in html  # no internals leaked
+
+
+def test_dashboard_shows_section_renders_attribution_when_empty(session):
+    user = main.User(spotify_id="u")
+    session.add(user)
+    session.commit()
+    html = main.shows_section(session, user, {"artists": {}})
+    assert "No upcoming shows" in html and "JamBase" in html
+
+
 def test_cookies_are_https_only_outside_dev(monkeypatch):
     use(monkeypatch, secret="x", database_url="postgresql://db/app")
     assert main.session_options() == {"secret_key": "x", "https_only": True}

@@ -49,6 +49,17 @@ def test_parse_event_fields_and_headliner_first():
     assert ev.starts_at.year == 2026 and ev.starts_at.tzinfo is None
 
 
+def test_parse_event_collects_performer_genres():
+    event = {
+        **EVENT,
+        "performer": [
+            {"name": "Headliner", "x-isHeadliner": True, "genre": ["punk", "rock"]},
+            {"name": "Opener", "x-isHeadliner": False},
+        ],
+    }
+    assert parse_event(event).performer_genres == {"Headliner": ["punk", "rock"]}
+
+
 def test_parse_event_falls_back_to_event_url_and_tolerates_missing_parts():
     ev = parse_event({"identifier": "jambase:1", "startDate": "2026-05-01", "name": "X"})
     assert ev.url is None and ev.performers == [] and ev.venue is None

@@ -79,6 +79,7 @@ def parse_event(d: dict) -> RawEvent | None:
         name=d.get("name") or "",
         starts_at=starts,
         performers=[p["name"] for p in performers],
+        performer_genres={p["name"]: list(p["genre"]) for p in performers if p.get("genre")},
         venue=loc.get("name"),
         city=addr.get("addressLocality"),
         lat=geo.get("latitude"),
