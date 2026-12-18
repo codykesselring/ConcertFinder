@@ -163,9 +163,17 @@ def main(
     failed = False
     with session_factory() as session:
         for user in session.scalars(select(User)):
-            out = run_for_user(
-                session, user, llm, max_picks=args.max_picks, dry_run=args.dry_run, force=args.force
-            )
+            uid = user.id  # read now: after a rollback the instance may be expired
+            try:
+                out = run_for_user(
+                    session, user, llm, max_picks=args.max_picks, dry_run=args.dry_run, force=args.force
+                )
+            except Exception:  # one user's failure must not stop the others
+                log.exception("discovery failed for user %s", uid)
+                session.rollback()
+                print(f"user {uid}: FAILED (see log)")
+                failed = True
+                continue
             if out.skipped:
                 print(f"user {user.id}: skipped ({out.skipped})")
                 continue

@@ -1,6 +1,7 @@
 from contextlib import nullcontext
 from datetime import datetime, timedelta
 
+from concerts import discover as discover_module
 from concerts.db import DiscoveryRun, Event, EventPerformer, Notification, User
 from concerts.discover import main, run_for_user, store_picks
 from concerts.llm import LlmError, LlmResult
@@ -153,6 +154,27 @@ def test_store_picks_is_idempotent_and_scoped_to_the_user(session):
     assert store_picks(session, user, result) == 0
     assert store_picks(session, other, result) == 1
     assert session.query(Notification).count() == 2
+
+
+def test_one_users_crash_does_not_stop_the_other_users(session, capsys, monkeypatch):
+    first, events = setup(session)
+    second = User(spotify_id="second", lookahead_days=180, profile_json=first.profile_json)
+    session.add(second)
+    session.commit()
+    real = discover_module.run_for_user
+
+    def flaky(sess, user, *a, **kw):
+        if user.id == first.id:
+            raise RuntimeError("db hiccup")
+        return real(sess, user, *a, **kw)
+
+    monkeypatch.setattr(discover_module, "run_for_user", flaky)
+    code = main(["--no-llm"], client=Fake(), session_factory=lambda: nullcontext(session))
+    out = capsys.readouterr().out
+    assert code == 1 and f"user {first.id}: FAILED" in out and "db hiccup" not in out
+    assert (
+        session.query(Notification).filter_by(user_id=second.id).count() == 2
+    )  # the other user still got theirs
 
 
 def test_cli_dry_run_prints_picks(session, capsys):
