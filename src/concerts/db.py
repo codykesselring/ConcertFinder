@@ -113,6 +113,26 @@ class Notification(Base):
     __table_args__ = (UniqueConstraint("user_id", "event_id", "kind"),)  # no duplicate alerts
 
 
+class DiscoveryRun(Base):
+    """One execution of the discovery ranker for a user: provenance, usage and outcome."""
+
+    __tablename__ = "discovery_runs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    ran_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    source: Mapped[str] = mapped_column(String(12))  # 'llm' | 'fallback'
+    prompt_version: Mapped[str] = mapped_column(String(32))
+    prompt_hash: Mapped[str] = mapped_column(String(16))
+    input_hash: Mapped[str] = mapped_column(String(16), index=True)  # same input => skip the LLM
+    model: Mapped[str | None] = mapped_column(String(64))
+    candidates: Mapped[int] = mapped_column(Integer, default=0)
+    picks: Mapped[int] = mapped_column(Integer, default=0)
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    note: Mapped[str | None] = mapped_column(Text)  # e.g. why we fell back (never prompt content)
+
+
 class PlaylistRun(Base):
     __tablename__ = "playlist_runs"
     id: Mapped[int] = mapped_column(primary_key=True)
