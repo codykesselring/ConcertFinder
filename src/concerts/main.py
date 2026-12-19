@@ -178,7 +178,9 @@ def playlist_state(session, user: User) -> tuple[set[str], str]:
     try:
         entries = entries_for(session, user)
         last = latest_playlist(session, user)
-        return {e.key for e in entries}, render_playlist_bar(last.url if last else None, len(entries))
+        return {e.key for e in entries}, render_playlist_bar(
+            last.url if last else None, entries[-1].artist if entries else ""
+        )
     except Exception:
         log.exception("loading playlist state failed")
         session.rollback()

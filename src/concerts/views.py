@@ -236,13 +236,12 @@ def render_alerts(
     return f'<ul class="shows">{"".join(items)}</ul>' + tail
 
 
-def render_playlist_bar(url: str | None, count: int) -> str:
-    """Header link to the listener's Spotify playlist, shown once they have put an artist in it."""
+def render_playlist_bar(url: str | None, artist: str) -> str:
+    """Header link to the listener's Spotify playlist, naming the artist it currently holds."""
     safe = _safe_url(url)
-    if not safe or count < 1:
+    if not safe or not artist:
         return ""
-    label = f"{count} artist{'s' if count != 1 else ''}"
-    return f'<a href="{escape(safe, quote=True)}" rel="noopener">Your playlist ({label})</a> · '
+    return f'<a href="{escape(safe, quote=True)}" rel="noopener">Your playlist: {escape(artist)}</a> · '
 
 
 def render_dashboard(
@@ -275,11 +274,11 @@ def render_dashboard(
         '<a href="/dashboard?refresh=1">Refresh now</a></span></header>'
         '<section class="card"><h2>Playing near you</h2>'
         '<p class="lede">Shows by artists you already listen to. '
-        "Press + Playlist to add one to your playlist.</p>"
+        "Press + Playlist to hear one: it puts their songs in your playlist.</p>"
         f"{alerts_html}</section>"
         '<section class="card"><h2>You might like</h2>'
         '<p class="lede">Artists playing nearby that you do not listen to yet. Press + Playlist to '
-        "hear them first: it adds their songs to a private Spotify playlist.</p>"
+        "hear them first: it replaces your private Spotify playlist with their songs.</p>"
         f"{suggestions_html}</section>"
         '<section class="card"><h2>Your listening</h2>'
         f"{_taste_bars(taste)}"
