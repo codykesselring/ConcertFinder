@@ -1,6 +1,6 @@
-# Status log (last updated 2026-12-17)
+# Status log (last updated 2026-12-19)
 
-Resume point: **JamBase works live, events are synced, and alerts are on the dashboard.** `python -m concerts.sync` pulled 914 Seattle concerts (10 calls; trial quota 1,000 calls through 2027-01-01) and the first real alerts matched. JamBase also returns genre tags for every performer. E2 (Claude Code tooling: secret-blocking hook, `/pre-pr`, scoped permissions) is done. Genre enrichment works (`python -m concerts.genres`, Wikidata by default; 79% of listening weight covered, the rest are obscure artists Wikidata lacks). Discovery ranking works (`python -m concerts.discover`, headless `claude -p` on the subscription, validated, with a deterministic fallback). Evals: `python -m concerts.evals [--live]`. Dashboard shows suggestions with thumbs up/down. Playlist: dashboard button builds one private playlist (see PLAN.md Phase 6). Weekly job: `python -m concerts.weekly` (or `scripts\run_weekly.cmd`); install the schedule with `powershell -ExecutionPolicy Bypass -File scripts\install_weekly_task.ps1`. Needs `JAMBASE_API_KEY` in `.env` for the sync stage. Previously: the discovery agent. Earlier plan said: genre enrichment for the user's own artists (MusicBrainz) and the discovery agent. SeatGeek approval is still pending as an optional second source.
+Resume point: **PRs #1-#27 are merged; the app is feature-complete for the original plan.** Pipeline: JamBase sync, Spotify profile, alerts, genre tiers (Wikidata, then MusicBrainz, then a headless-Claude guess stored with source `llm`; about 14% of listening is still unlabelled), discovery (code candidates with broad-taste scoring, headless `claude -p` ranking with `similar_to`, prompt `discovery_v3`, validation, fallback; evals `python -m concerts.evals [--live]`), and a weekly job (`python -m concerts.weekly`, Task Scheduler "ConcertFinder Weekly", Sunday 09:00). Dashboard: broad-genre taste bars, alerts, suggestions with reasons, similar artists and thumbs up/down. Playlist: every show has a `+ Playlist` button; ONE private playlist per user holds the most recently chosen artist (up to 10 songs, replaced when another artist is chosen; pressing the same artist again empties it) and the header links to it. Spotify dev mode blocks top-tracks and the app cannot delete playlists, so there is one playlist per user and a new one is made only on 403/404. Needs `JAMBASE_API_KEY` in `.env` for the sync stage.
 
 Verified live: `eventType=concerts`, event/performer/venue/offer field names, paging (`totalPages`), `/v3/quota`. Unverified: whether performers carry an `x-isHeadliner` flag (the code falls back to API order).
 
@@ -29,11 +29,11 @@ Spotify returned **no genres** for any artist. Genre matching needs another sour
 - **Bandsintown: not an option** (API limited to artists and their representatives).
 - Design decision: the events scout takes a **provider interface** so SeatGeek and JamBase can be used together or swapped.
 
-## Next (in order)
-1. User starts the JamBase trial (data.jambase.com) and puts `JAMBASE_API_KEY` in `.env` (never in chat). Then: live test call for Seattle (47.6062,-122.3321, 50 mi, 180 days), verify field names and `eventType`, check `totalItems`, then add a sync entry point and schedule it.
-2. Optional: SeatGeek key when approved, as a second provider behind the same interface.
-3. Alerts (Phase 4): match followed/top artists to events, dedupe via the `notifications` unique constraint, show in the dashboard inbox.
-4. Genre enrichment (MusicBrainz or Last.fm), then the discovery agent (Phase 5, the only LLM stage), then the playlist builder (Phase 6), then scheduling (Phase 7).
+## Next (optional, in rough order)
+1. Last.fm API key (user puts it in `.env`) as another genre tier for the tiny acts the model could not label.
+2. Use the thumbs up/down feedback to improve ranking.
+3. Alembic migrations before any hosted database; pin GitHub Actions to commit SHAs; accent folding in name matching; `GenreClient` Protocol.
+4. The user should delete the "ConcertFinder test (delete me)" playlist in Spotify by hand (the app cannot).
 
 ## Open items / housekeeping
 - Repo is **public**. Never commit `.env`, tokens or keys. Scan staged files before every push. Machine-specific and credential-handling notes live in the gitignored `STATUS.local.md`.
