@@ -360,3 +360,30 @@ def test_dry_run_never_touches_the_fallback(session):
         session_factory=lambda: nullcontext(session),
     )
     assert fallback.calls == []
+
+
+def test_the_fallback_works_through_many_unlabelled_artists_over_several_runs(session, monkeypatch, capsys):
+    """More unlabelled artists than one run's budget: no artist may be starved by the ones ahead of it."""
+    import concerts.genres as g
+
+    clock = iter(datetime(2027, 1, 1) + timedelta(minutes=i) for i in range(1000))
+    monkeypatch.setattr(g, "_now", lambda: next(clock))  # a real clock can tie within one test
+    monkeypatch.setattr(g, "FALLBACK_LOOKUPS", 2)
+    names = [f"Artist{i}" for i in range(6)]
+    session.add(
+        User(
+            spotify_id="many",
+            profile_json=compute_profile(
+                {"short_term": [{"id": str(i), "name": n} for i, n in enumerate(names)]}, []
+            ),
+        )
+    )
+    session.commit()
+    tried: list[str] = []
+    for _ in range(3):
+        primary = Primary({n: lk("no_match", []) for n in names})
+        fallback = Fake({n: lk("no_match", []) for n in names})
+        main([], client=primary, fallback_client=fallback, session_factory=lambda: nullcontext(session))
+        tried += fallback.calls
+        assert len(fallback.calls) == 2
+    assert sorted(tried) == sorted(names)  # three runs of two covered all six, none twice

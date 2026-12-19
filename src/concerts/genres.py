@@ -360,7 +360,18 @@ def main(
         if live is not None and chained and not args.musicbrainz and not res.stopped_early:
             # Wikidata only knows notable artists. Whatever it could not label gets a second chance
             # with MusicBrainz (tags from listeners), which also covers smaller acts.
-            left = [(n, k) for k, n in wanted.items() if k not in genre_map(session, list(wanted))]
+            labelled = genre_map(session, list(wanted))  # one query, not one per artist
+            left = [(n, k) for k, n in wanted.items() if k not in labelled]
+            # Work through them in rotation: never-tried artists first, then the longest ago. Each
+            # provider rewrites a miss's row, so without this the same first few artists would use
+            # the whole per-run budget every week and the rest would never be tried.
+            tried = {
+                r.norm: r.fetched_at
+                for r in session.scalars(
+                    select(ArtistGenre).where(ArtistGenre.norm.in_([k for _, k in left]))
+                )
+            }
+            left.sort(key=lambda t: tried.get(t[1], datetime.min))  # stable: ties keep strongest-first
             if left:
                 fallback = enrich(
                     session,
