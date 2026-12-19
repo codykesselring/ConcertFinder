@@ -160,10 +160,10 @@ def test_the_model_sees_the_broad_split_and_the_rest_of_the_persons_artists():
 
 def test_prompt_v2_tells_the_model_to_cover_the_whole_spread():
     text, h = load_prompt()
-    assert PROMPT_VERSION == "discovery_v2" and len(h) == 16
+    assert PROMPT_VERSION == "discovery_v3" and len(h) == 16
     assert "`taste`" in text and "`also_listens_to`" in text and "WHOLE spread" in text
     assert not any(ord(c) < 32 and c not in "\n\t" for c in text)  # no stray control characters
-    assert load_prompt("discovery_v1")[1] != h  # v1 is kept as history, and is different
+    assert load_prompt("discovery_v1")[1] != h and load_prompt("discovery_v2")[1] != h  # old versions kept
 
 
 def test_dashboard_shows_broad_shares_with_the_micro_genres_tucked_away():

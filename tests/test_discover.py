@@ -79,7 +79,7 @@ def test_stores_validated_picks_and_logs_the_run(session):
         50,
         10,
     )
-    assert run.prompt_version == "discovery_v2" and len(run.prompt_hash) == 16 and len(run.input_hash) == 16
+    assert run.prompt_version == "discovery_v3" and len(run.prompt_hash) == 16 and len(run.input_hash) == 16
 
 
 def test_unchanged_input_is_not_sent_to_the_model_again(session):

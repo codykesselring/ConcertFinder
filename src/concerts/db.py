@@ -110,6 +110,8 @@ class Notification(Base):
     reason: Mapped[str | None] = mapped_column(Text)  # LLM one-liner
     # Discovery: the performer the suggestion is about. May be a support act, not the headliner.
     subject: Mapped[str | None] = mapped_column(String(160))
+    # Discovery: up to 3 artists the user listens to that this one resembles (validated by the ranker).
+    similar: Mapped[list | None] = mapped_column(JSON)
     feedback: Mapped[str | None] = mapped_column(String(16))  # 'liked' | 'rejected'
     read_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
@@ -150,7 +152,7 @@ class PlaylistRun(Base):
 # Columns added after a table first shipped. `create_all` never alters an existing table, so a local
 # database created by an older version would break. This stopgap only ADDs missing nullable columns
 # (SQLite dev). A deployed database needs real migrations (Alembic) first; see PLAN.md.
-ADDED_COLUMNS = {("notifications", "subject"): "VARCHAR(160)"}
+ADDED_COLUMNS = {("notifications", "subject"): "VARCHAR(160)", ("notifications", "similar"): "JSON"}
 
 
 def add_missing_columns(bind: Engine) -> list[str]:

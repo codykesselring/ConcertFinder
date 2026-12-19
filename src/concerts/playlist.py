@@ -53,6 +53,7 @@ class Target:
     kind: str = "suggestion"  # "alert" (they already listen) or "suggestion"
     starts_at: datetime | None = None
     venue: str | None = None
+    similar: list[str] = field(default_factory=list)  # artists the listener plays that this resembles
 
 
 @dataclass
@@ -78,12 +79,16 @@ def targets_for(session: Session, user: User, *, now: datetime | None = None) ->
     ordered: list[Target] = []
     seen: set[str] = set()
 
-    def add(name: str | None, tracks: int, n: Notification, kind: str, reason: str) -> None:
+    def add(
+        name: str | None, tracks: int, n: Notification, kind: str, reason: str, similar: list | None = None
+    ) -> None:
         name = (name or "").strip()
         key = normalize_name(name)
         if name and key and key not in seen and len(ordered) < MAX_ARTISTS:
             seen.add(key)
-            ordered.append(Target(name, tracks, key, reason, kind, n.event.starts_at, n.event.venue))
+            ordered.append(
+                Target(name, tracks, key, reason, kind, n.event.starts_at, n.event.venue, list(similar or []))
+            )
 
     for n in upcoming_alerts(session, user, now=now):
         name = _ROLE.sub("", n.reason or "") or n.event.artist_name
@@ -93,7 +98,7 @@ def targets_for(session: Session, user: User, *, now: datetime | None = None) ->
         why = (n.reason or "").strip() or "Playing near you, and close to what you listen to."
         if n.feedback == "liked":
             why += " You liked this suggestion."
-        add(n.subject or n.event.artist_name, 1, n, "suggestion", why)
+        add(n.subject or n.event.artist_name, 1, n, "suggestion", why, n.similar)
     return ordered
 
 

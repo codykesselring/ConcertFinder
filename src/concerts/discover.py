@@ -98,6 +98,16 @@ def store_picks(
             )
         )
         new = [p for eid, p in wanted.items() if eid not in existing]
+        for n in session.scalars(  # rows made before `similar` existed get it when the pick has some
+            select(Notification).where(
+                Notification.user_id == user.id,
+                Notification.kind == KIND,
+                Notification.event_id.in_(list(existing) or [-1]),
+                Notification.similar.is_(None),
+            )
+        ):
+            if wanted[n.event_id].similar:
+                n.similar = wanted[n.event_id].similar
         for p in new:
             session.add(
                 Notification(
@@ -107,6 +117,7 @@ def store_picks(
                     score=round(p.score * 10, 1),
                     reason=p.reason,
                     subject=(subjects.get(p.event_id) or "")[:160] or None,
+                    similar=p.similar or None,
                 )
             )
         try:

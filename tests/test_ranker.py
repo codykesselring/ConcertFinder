@@ -62,7 +62,10 @@ def picks(*items):
 def test_schema_and_pydantic_model_agree():
     item = SCHEMA["properties"]["picks"]["items"]
     assert set(item["properties"]) == set(_Picks.model_json_schema()["$defs"]["_Pick"]["properties"])
-    assert item["required"] == ["event_id", "score", "reason"] and item["additionalProperties"] is False
+    assert (
+        item["required"] == ["event_id", "score", "reason", "similar_to"]
+        and item["additionalProperties"] is False
+    )
 
 
 def test_prompt_loads_with_a_stable_hash_and_states_the_safety_rules():
