@@ -76,7 +76,9 @@ class _Pick(BaseModel):
     event_id: int
     score: float = Field(ge=0, le=1)
     reason: str = Field(min_length=1, max_length=200)
-    similar_to: list[str] = Field(default_factory=list, max_length=10)  # lenient; trimmed in validation
+    similar_to: list[str] = Field(
+        default_factory=list
+    )  # no cap here: clean_similar trims to 3, so one long list never discards the whole reply
 
 
 class _Picks(BaseModel):

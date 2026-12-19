@@ -161,3 +161,9 @@ def test_playlist_preview_carries_and_shows_the_similar_artists(session):
     targets = targets_for(session, u, now=WHEN)
     assert targets[0].similar == ["Yeat"]
     assert "Sounds like artists you play: Yeat" in render_playlist_card(None, False, "t", targets=targets)
+
+
+def test_a_long_similar_list_trims_that_pick_instead_of_rejecting_the_reply():
+    names = ["Yeat", "Travis Scott", "Sade"] + [f"Nobody {i}" for i in range(20)]
+    got = validate_picks(data(names), [cand(1)], 5, shown_artists(PROFILE))
+    assert got[0].similar == ["Yeat", "Travis Scott", "Sade"]
