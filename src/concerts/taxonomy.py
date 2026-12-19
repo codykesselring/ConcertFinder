@@ -12,6 +12,7 @@ genres map to no bucket and simply don't contribute.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 from .genres import canon_genre
 
@@ -70,6 +71,83 @@ def buckets_for(genre: str) -> set[str]:
     if slug in JAMBASE_SLUGS:  # an event genre that is already a JamBase slug: exact, no regex guessing
         return set(JAMBASE_SLUGS[slug])
     return {b for b, pat in BUCKET_RULES if pat.search(g)}
+
+
+LABELS = {
+    "hip-hop-rap": "Hip hop & rap",
+    "rhythm-and-blues-soul": "R&B & soul",
+    "pop": "Pop",
+    "kpop": "K-pop",
+    "edm": "Electronic",
+    "indie": "Indie",
+    "rock": "Rock",
+    "punk": "Punk",
+    "metal": "Metal",
+    "folk": "Folk",
+    "country-music": "Country",
+    "americana": "Americana",
+    "bluegrass": "Bluegrass",
+    "jazz": "Jazz",
+    "blues": "Blues",
+    "reggae": "Reggae",
+    "latin": "Latin",
+    "classical": "Classical",
+    "christian": "Gospel & Christian",
+    "funk": "Funk",
+}
+
+
+def label_for(bucket: str) -> str:
+    return LABELS.get(bucket, bucket.replace("-", " ").capitalize())
+
+
+@dataclass
+class TasteSummary:
+    """The listener's taste at the level a person would describe it, not 40 micro-genres."""
+
+    shares: list[tuple[str, float]]  # (bucket slug, percent of listening weight), biggest first
+    uncategorized_pct: float  # listening weight whose artists have no genre information at all
+    uncategorized: list[str]  # those artists, most-listened first
+
+
+def _artist_buckets(artist: dict) -> set[str]:
+    return {b for g in artist.get("genres", []) for b in buckets_for(g)}
+
+
+def taste_summary(profile: dict) -> TasteSummary:
+    """Split each artist's listening weight evenly across their broad buckets (a rap/pop artist counts
+    half to each), and report separately how much weight has no genre data. Percentages add to 100."""
+    artists = sorted(profile.get("artists", {}).values(), key=lambda a: -a["weight"])
+    total = sum(a["weight"] for a in artists)
+    if not total:
+        return TasteSummary([], 0.0, [])
+    shares: dict[str, float] = {}
+    unknown = 0.0
+    unknown_names: list[str] = []
+    for a in artists:
+        buckets = _artist_buckets(a)
+        if not buckets:
+            unknown += a["weight"]
+            unknown_names.append(a["name"])
+            continue
+        for b in buckets:
+            shares[b] = shares.get(b, 0.0) + a["weight"] / len(buckets)
+    ordered = sorted(shares.items(), key=lambda kv: (-kv[1], kv[0]))
+    return TasteSummary(
+        [(b, round(100 * w / total, 1)) for b, w in ordered], round(100 * unknown / total, 1), unknown_names
+    )
+
+
+def artists_outside_top_taste(profile: dict, n: int = 8) -> list[str]:
+    """Most-listened artists whose broad genres do NOT include the listener's biggest one. Shows the
+    ranking model the rest of the person's taste, which the top-15 artists list would hide."""
+    summary = taste_summary(profile)
+    if not summary.shares:
+        return []
+    top = summary.shares[0][0]
+    artists = sorted(profile.get("artists", {}).values(), key=lambda a: -a["weight"])
+    out = [a["name"] for a in artists if (b := _artist_buckets(a)) and top not in b]
+    return out[:n]
 
 
 def bucket_weights(genre_weights: dict[str, float]) -> dict[str, float]:
