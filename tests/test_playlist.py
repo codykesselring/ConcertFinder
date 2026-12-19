@@ -10,7 +10,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from concerts import main, spotify
 from concerts.db import Event, Notification, PlaylistRun, User
-from concerts.playlist import NothingToBuild, build_playlist, pick_tracks, targets_for
+from concerts.playlist import NothingToBuild, Target, build_playlist, pick_tracks, targets_for
 from concerts.spotify import SpotifyApiError
 from concerts.views import render_playlist_card
 
@@ -365,7 +365,7 @@ def test_route_builds_and_redirects_with_a_message(session):
     u = seed(session)
     api = FakeApi(songs("Ninajirachi", "Liked Act", "Swae Lee"))
     c = client_for(session, api, u.id)
-    r = c.post("/playlist", data={"csrf": "tok"})
+    r = c.post("/playlist", data={"csrf": "tok", "pick": ["ninajirachi", "liked act", "swae lee"]})
     assert r.status_code == 303 and r.headers["location"] == "/dashboard"
     assert session.query(PlaylistRun).count() == 1 and len(api.created) == 1
 
@@ -390,7 +390,7 @@ def test_route_requires_login_and_a_valid_token(session):
 def test_route_turns_failures_into_a_message_not_an_error_page(session, api, expected):
     u = seed(session)
     c = client_for(session, api, u.id)
-    r = c.post("/playlist", data={"csrf": "tok"})
+    r = c.post("/playlist", data={"csrf": "tok", "pick": ["ninajirachi", "liked act", "swae lee"]})
     assert r.status_code == 303  # the user is sent back to the dashboard either way
     assert expected in flash_of(c)
 
@@ -425,12 +425,86 @@ def test_message_wording():
 
 def test_playlist_card_states_and_escaping():
     empty = render_playlist_card(None, False, "t")
-    assert "Create playlist" in empty and "Open in Spotify" not in empty
-    made = render_playlist_card("https://open.spotify.com/playlist/p", True, "t", flash="Updated <b>x</b>")
-    assert "Update playlist" in made and 'href="https://open.spotify.com/playlist/p"' in made
+    assert "Nothing to preview yet" in empty and "Open in Spotify" not in empty and "<form" not in empty
+    made = render_playlist_card(
+        "https://open.spotify.com/playlist/p", True, "t", flash="Updated <b>x</b>", targets=[PREVIEW[0]]
+    )
+    assert "Update my playlist" in made and 'href="https://open.spotify.com/playlist/p"' in made
     assert "<b>x</b>" not in made and "&lt;b&gt;x&lt;/b&gt;" in made
-    assert "Open in Spotify" not in render_playlist_card("javascript:alert(1)", True, "t")
-    assert 'value="t&quot;"' in render_playlist_card(None, False, 't"')
+    assert "Open in Spotify" not in render_playlist_card("javascript:alert(1)", True, "t", targets=PREVIEW)
+    assert 'value="t&quot;"' in render_playlist_card(None, False, 't"', targets=PREVIEW)
+
+
+PREVIEW = [
+    Target("Ninajirachi", 2, "ninajirachi", "You already listen to them.", "alert", NOW, "The <Crocodile>"),
+    Target("Swae Lee", 1, "swae lee", 'Melodic <script>alert(1)</script> hooks "x"', "suggestion", NOW, None),
+]
+
+
+def test_preview_lists_every_artist_with_a_reason_a_checked_box_and_no_spotify_call():
+    html = render_playlist_card(None, False, "t", targets=PREVIEW)
+    assert html.count('type="checkbox" name="pick"') == 2 and html.count(" checked>") == 2
+    assert 'value="ninajirachi"' in html and 'value="swae lee"' in html
+    assert "You listen to them" in html and "New to you" in html
+    assert "You already listen to them." in html and "Create this playlist" in html
+    assert "Mon Jan 11" in html or "Jan" in html  # the show date is shown
+    assert "<script>" not in html and "&lt;script&gt;" in html  # model-written text is escaped
+    assert "&lt;Crocodile&gt;" in html
+
+
+def test_targets_carry_the_reason_the_date_and_the_venue(session):
+    u = seed(session)
+    note(session, u, make_event(session, "Plain", 12), "discovery", reason="Sounds like Drake")
+    by = {t.artist: t for t in targets_for(session, u, now=NOW)}
+    assert by["Ninajirachi"].kind == "alert" and "already listen" in by["Ninajirachi"].reason
+    assert by["Liked Act"].reason.endswith("You liked this suggestion.")
+    assert by["Plain"].reason == "Sounds like Drake" and by["Plain"].venue == "V"
+    assert by["Plain"].starts_at == NOW + timedelta(days=12) and by["Plain"].key == "plain"
+    assert by["Swae Lee"].reason  # never blank, even when the model gave none
+
+
+def test_only_the_ticked_artists_are_searched_and_added(session):
+    u = seed(session)
+    api = FakeApi(songs("Ninajirachi", "Liked Act", "Swae Lee"))
+    r = build_playlist(session, u, api, now=NOW, only={"swae lee"})
+    assert api.searches == ["Swae Lee"] and r.artists == 1 and r.songs == 1
+
+
+def test_a_forged_selection_cannot_add_artists_the_server_did_not_offer(session):
+    u = seed(session)
+    api = FakeApi(songs("Ninajirachi", "Mallory"))
+    r = build_playlist(session, u, api, now=NOW, only={"ninajirachi", "mallory", "rejected act"})
+    assert api.searches == ["Ninajirachi"] and r.artists == 1  # unknown and rejected keys are ignored
+
+
+def test_selecting_nothing_creates_nothing(session):
+    u = seed(session)
+    api = FakeApi(songs("Ninajirachi"))
+    with pytest.raises(NothingToBuild, match="No artists were selected"):
+        build_playlist(session, u, api, now=NOW, only=set())
+    assert api.created == [] and api.searches == [] and session.query(PlaylistRun).count() == 0
+
+
+def test_route_passes_only_the_ticked_artists(session):
+    u = seed(session)
+    api = FakeApi(songs("Ninajirachi", "Liked Act", "Swae Lee"))
+    c = client_for(session, api, u.id)
+    assert c.post("/playlist", data={"csrf": "tok", "pick": ["liked act"]}).status_code == 303
+    assert api.searches == ["Liked Act"]
+    c2 = client_for(session, FakeApi({}), u.id)
+    c2.post("/playlist", data={"csrf": "tok"})  # nothing ticked
+    assert flash_of(c2) == "No artists were selected."
+
+
+def test_dashboard_card_is_a_preview_and_drawing_it_never_calls_spotify(session):
+    u = seed(session)
+
+    class Req:
+        session = {}
+
+    html = main.playlist_section(session, u, Req())
+    assert html.count('name="pick"') == 3 and "Create this playlist" in html
+    assert "You already listen to them" in html
 
 
 def test_dashboard_shows_the_flash_once(session):
