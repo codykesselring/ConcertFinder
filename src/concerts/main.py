@@ -12,7 +12,7 @@ from .config import settings
 from .db import SessionLocal, User, init_db
 from .feedback import csrf_ok, new_csrf_token, set_feedback, upcoming_suggestions
 from .genres import with_genres
-from .playlist import NothingToBuild, build_playlist, latest_playlist
+from .playlist import NothingToBuild, build_playlist, latest_playlist, targets_for
 from .profile import access_token_for, refresh_profile, top_artists_by_weight
 from .security import encrypt
 from .spotify import HttpPlaylistApi, SpotifyApiError
@@ -148,7 +148,10 @@ def playlist_section(session, user: User, request: Request) -> str:
     flash = request.session.pop("flash", None)
     try:
         last = latest_playlist(session, user)
-        return render_playlist_card(last.url if last else None, last is not None, csrf_token(request), flash)
+        targets = targets_for(session, user)  # database only: no Spotify call to draw the preview
+        return render_playlist_card(
+            last.url if last else None, last is not None, csrf_token(request), flash, targets
+        )
     except Exception:
         log.exception("loading playlist card failed")
         session.rollback()
@@ -174,7 +177,7 @@ def playlist_api_factory():
 
 async def read_form(request: Request) -> dict[str, list[str]]:
     """Parse a small urlencoded form body (no extra dependency). Only this tiny step is async."""
-    return parse_qs((await request.body()).decode("utf-8", "replace"), max_num_fields=10)
+    return parse_qs((await request.body()).decode("utf-8", "replace"), max_num_fields=60)
 
 
 @app.post("/playlist")
@@ -193,7 +196,8 @@ def playlist(
     if not csrf_ok(request.session.get("csrf"), (form.get("csrf") or [None])[0]):
         raise HTTPException(403, "Bad form token")
     try:
-        result = build_playlist(session, user, api_factory(access_token_for(user)))
+        picked = {k for k in form.get("pick", []) if k}
+        result = build_playlist(session, user, api_factory(access_token_for(user)), only=picked)
         request.session["flash"] = playlist_message(result)
     except NothingToBuild as e:
         request.session["flash"] = f"{e}."

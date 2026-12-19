@@ -3,6 +3,9 @@
 Order of priority: artists they listen to who are playing soon (alerts, up to 2 songs each), then
 suggestions they liked, then the remaining suggestions they have not rejected (1 song each).
 
+Nothing is created until the listener has seen a preview (`targets_for`, built from the database with
+no Spotify calls, each artist with a reason) and confirmed the artists they want.
+
 Constraints learned from the live API (see spotify.py): an artist's top tracks are not available to
 this app, so songs come from a search for that exact artist; and an app cannot delete a playlist, so
 there is ONE playlist per user that is updated in place, never a new one per click.
@@ -20,7 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .alerts import upcoming_alerts
-from .db import PlaylistRun, User
+from .db import Notification, PlaylistRun, User
 from .feedback import upcoming_suggestions
 from .profile import normalize_name
 from .spotify import SpotifyApiError
@@ -45,6 +48,11 @@ class PlaylistApi(Protocol):
 class Target:
     artist: str
     tracks: int  # how many songs to take
+    key: str = ""  # normalized name; the id a preview checkbox posts back
+    reason: str = ""  # why the listener might want this artist (shown in the preview)
+    kind: str = "suggestion"  # "alert" (they already listen) or "suggestion"
+    starts_at: datetime | None = None
+    venue: str | None = None
 
 
 @dataclass
@@ -70,18 +78,22 @@ def targets_for(session: Session, user: User, *, now: datetime | None = None) ->
     ordered: list[Target] = []
     seen: set[str] = set()
 
-    def add(name: str | None, tracks: int) -> None:
+    def add(name: str | None, tracks: int, n: Notification, kind: str, reason: str) -> None:
         name = (name or "").strip()
         key = normalize_name(name)
         if name and key and key not in seen and len(ordered) < MAX_ARTISTS:
             seen.add(key)
-            ordered.append(Target(name, tracks))
+            ordered.append(Target(name, tracks, key, reason, kind, n.event.starts_at, n.event.venue))
 
     for n in upcoming_alerts(session, user, now=now):
-        add(_ROLE.sub("", n.reason or "") or n.event.artist_name, ALERT_TRACKS)
+        name = _ROLE.sub("", n.reason or "") or n.event.artist_name
+        add(name, ALERT_TRACKS, n, "alert", "You already listen to them, and they are playing near you.")
     suggestions = upcoming_suggestions(session, user, now=now, limit=MAX_ARTISTS)
     for n in sorted(suggestions, key=lambda n: n.feedback != "liked"):  # liked first, stable otherwise
-        add(n.subject or n.event.artist_name, 1)
+        why = (n.reason or "").strip() or "Playing near you, and close to what you listen to."
+        if n.feedback == "liked":
+            why += " You liked this suggestion."
+        add(n.subject or n.event.artist_name, 1, n, "suggestion", why)
     return ordered
 
 
@@ -102,13 +114,25 @@ def pick_tracks(api: PlaylistApi, artist: str, count: int) -> list[str]:
 
 
 def build_playlist(
-    session: Session, user: User, api: PlaylistApi, *, now: datetime | None = None
+    session: Session,
+    user: User,
+    api: PlaylistApi,
+    *,
+    now: datetime | None = None,
+    only: set[str] | None = None,
 ) -> PlaylistResult:
-    """Create the user's playlist, or replace the contents of the one made earlier."""
+    """Create the user's playlist, or replace the contents of the one made earlier.
+
+    `only` is the set of artist keys the listener ticked in the preview. It can only NARROW the list:
+    keys that are not in the server's own targets are ignored, so a forged form adds nothing."""
     now = now or datetime.now()
     targets = targets_for(session, user, now=now)
     if not targets:
         raise NothingToBuild("No upcoming alerts or suggestions yet")
+    if only is not None:
+        targets = [t for t in targets if t.key in only]
+        if not targets:
+            raise NothingToBuild("No artists were selected")
 
     uris: list[str] = []
     missing: list[str] = []

@@ -8,9 +8,13 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from html import escape
+from typing import TYPE_CHECKING
 
 from .db import Notification
 from .taxonomy import TasteSummary, label_for
+
+if TYPE_CHECKING:
+    from .playlist import Target
 
 # JamBase requires visible credit once its data is shown to users, linked with rel=nofollow.
 ATTRIBUTION = (
@@ -56,6 +60,17 @@ a.btn.primary{background:var(--accent);border-color:var(--accent);color:#06210f;
 button:hover,a.btn:hover{border-color:var(--accent)}
 button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:#06210f}
 form.fb{display:inline;margin:0}
+ul.preview{list-style:none;margin:10px 0;padding:0}
+ul.preview li{padding:9px 0;border-top:1px solid var(--chip)}
+ul.preview li:first-child{border-top:0}
+ul.preview label{display:flex;gap:12px;align-items:flex-start;cursor:pointer}
+ul.preview input{flex:none;width:18px;height:18px;margin:3px 0 0;accent-color:var(--accent)}
+ul.preview .txt{min-width:0}
+ul.preview .who{font-weight:600}
+ul.preview .tag{margin-left:8px;font-size:.78rem;color:var(--muted);background:var(--chip);
+border-radius:99px;padding:1px 9px}
+ul.preview .where{display:block;color:var(--muted);font-size:.86rem}
+ul.preview .why{display:block;font-size:.92rem}
 ul.bars{list-style:none;margin:6px 0 0;padding:0}
 ul.bars li{display:grid;grid-template-columns:150px 1fr 44px;gap:10px;align-items:center;padding:4px 0;
 font-size:.92rem}
@@ -186,24 +201,54 @@ def render_alerts(alerts: Iterable[Notification], *, credit: bool = True) -> str
     return f'<ul class="shows">{"".join(items)}</ul>' + tail
 
 
-def render_playlist_card(url: str | None, has_playlist: bool, csrf: str, flash: str | None = None) -> str:
-    """The playlist card: a message about the last action, a link to the playlist, and one button."""
+def render_playlist_card(
+    url: str | None,
+    has_playlist: bool,
+    csrf: str,
+    flash: str | None = None,
+    targets: list[Target] | None = None,
+) -> str:
+    """The playlist card: a PREVIEW of who would go in and why, then one button to create it.
+
+    Each artist has a checkbox (ticked by default) so the listener decides what goes in. Nothing is
+    created in Spotify until they press the button."""
     safe = _safe_url(url)
     link = (
         f'<a class="btn primary" href="{escape(safe, quote=True)}" rel="noopener">Open in Spotify</a> '
         if safe
         else ""
     )
-    label = "Update playlist" if has_playlist else "Create playlist"
     note = f'<p class="note" role="status">{escape(flash)}</p>' if flash else ""
+    head = '<section class="card"><h2>Your playlist</h2>'
+    if not targets:
+        return (
+            f'{head}<p class="lede">Nothing to preview yet. Once shows are found near you, the artists '
+            f"you could hear will appear here, each with a reason.</p>{link}{note}</section>"
+        )
+    label = "Update my playlist" if has_playlist else "Create this playlist"
+    rows = "".join(_preview_row(t) for t in targets)
     return (
-        '<section class="card"><h2>Your playlist</h2>'
-        '<p class="lede">A private Spotify playlist with songs by the artists playing near you: '
-        "your shows first, then your suggestions.</p>"
-        f'<div class="row">{link}'
-        '<form class="fb" method="post" action="/playlist">'
-        f'<input type="hidden" name="csrf" value="{escape(csrf, quote=True)}">'
-        f'<button type="submit">{label}</button></form></div>{note}</section>'
+        f"{head}"
+        '<p class="lede">A private Spotify playlist of artists playing near you. Here is what we would '
+        "add and why. Untick anything you do not want, then create it. Nothing is added to Spotify until "
+        "you do.</p>"
+        f'<form method="post" action="/playlist"><input type="hidden" name="csrf" '
+        f'value="{escape(csrf, quote=True)}">'
+        f'<ul class="preview">{rows}</ul>'
+        f'<div class="row">{link}<button type="submit">{label}</button></div></form>{note}</section>'
+    )
+
+
+def _preview_row(t: Target) -> str:
+    when = f"{t.starts_at:%a %b %d}" if t.starts_at else ""
+    where = " · ".join(x for x in (when, t.venue or "") if x)
+    tag = "You listen to them" if t.kind == "alert" else "New to you"
+    return (
+        '<li><label><input type="checkbox" name="pick" '
+        f'value="{escape(t.key, quote=True)}" checked> <span class="txt">'
+        f'<span class="who">{escape(t.artist)}</span> <span class="tag">{tag}</span>'
+        f'<span class="where">{escape(where)}</span>'
+        f'<span class="why">{escape(t.reason)}</span></span></label></li>'
     )
 
 
