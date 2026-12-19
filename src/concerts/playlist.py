@@ -31,6 +31,7 @@ MAX_ARTISTS = 30
 ALERT_TRACKS = 2
 MAX_URIS = 100
 PLAYLIST_NAME = "Seattle shows (Concert Finder)"
+GONE_STATUSES = {403, 404}  # the playlist was deleted, or is no longer writable by this app
 
 
 class PlaylistApi(Protocol):
@@ -53,6 +54,7 @@ class PlaylistResult:
     artists: int
     missing: list[str] = field(default_factory=list)
     created: bool = False
+    partial: bool = False  # Spotify rate-limited us part-way, so later artists were not searched
 
 
 class NothingToBuild(Exception):
@@ -111,8 +113,17 @@ def build_playlist(
     uris: list[str] = []
     missing: list[str] = []
     used = 0
+    rate_limited = False
     for t in targets:
-        found = [u for u in pick_tracks(api, t.artist, t.tracks) if u not in uris]
+        try:
+            found = [u for u in pick_tracks(api, t.artist, t.tracks) if u not in uris]
+        except SpotifyApiError as e:
+            if e.status == 429:  # Spotify says slow down: stop searching, keep what we have
+                rate_limited = True
+                break
+            log.warning("song search failed for one artist (user %s): %s", user.id, e)
+            missing.append(t.artist)  # one failed search must not sink the other 29
+            continue
         if found:
             uris.extend(found)
             used += 1
@@ -122,6 +133,8 @@ def build_playlist(
             break
     uris = uris[:MAX_URIS]
     if not uris:
+        if rate_limited:
+            raise NothingToBuild("Spotify is rate-limiting requests right now; try again in a minute")
         raise NothingToBuild("Spotify had no songs for any of these artists")
 
     description = f"Songs by artists playing near Seattle. Updated {now:%b %d, %Y}."
@@ -132,11 +145,21 @@ def build_playlist(
     if last:
         try:
             api.replace_items(last.spotify_playlist_id, uris)
-            api.set_description(last.spotify_playlist_id, description)
-        except SpotifyApiError:
-            # The playlist was deleted or is no longer writable: fall back to making a fresh one.
-            log.warning("could not update the existing playlist for user %s; creating a new one", user.id)
+        except SpotifyApiError as e:
+            # Make a new playlist ONLY when Spotify says the old one is gone or off-limits. Anything
+            # else (429, 5xx, network) is transient: re-raise so the user retries. A new playlist can
+            # never be deleted by this app, so every needless one would be permanent clutter.
+            if e.status not in GONE_STATUSES:
+                raise
+            log.warning(
+                "existing playlist for user %s is gone (HTTP %s); creating a new one", user.id, e.status
+            )
             last = None
+        else:
+            try:  # cosmetic: a failure here must not trigger anything
+                api.set_description(last.spotify_playlist_id, description)
+            except SpotifyApiError as e:
+                log.warning("could not update the playlist description: %s", e)
     if not last:
         made = api.create_playlist(PLAYLIST_NAME, description)
         url = (made.get("external_urls") or {}).get("spotify")
@@ -146,7 +169,9 @@ def build_playlist(
         session.commit()
         api.replace_items(made["id"], uris)
         created = True
-    return PlaylistResult(url=url, songs=len(uris), artists=used, missing=missing, created=created)
+    return PlaylistResult(
+        url=url, songs=len(uris), artists=used, missing=missing, created=created, partial=rate_limited
+    )
 
 
 def latest_playlist(session: Session, user: User) -> PlaylistRun | None:

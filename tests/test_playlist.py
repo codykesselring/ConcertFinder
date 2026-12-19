@@ -61,8 +61,17 @@ class FakeApi:
         self.catalog, self.fail_replace_for = catalog, set(fail_replace_for)
         self.created, self.replaced, self.descriptions, self.searches = [], [], [], []
 
+    # Scripted failures: artist -> HTTP status for a failing search; plus the cosmetic description call.
+    search_errors: dict = {}
+    replace_status = 404  # the status a failing replace_items reports
+    set_description_fails = False
+
     def search_tracks(self, artist, limit=10):
         self.searches.append(artist)
+        if artist in self.search_errors:
+            raise SpotifyApiError(
+                f"GET /search: HTTP {self.search_errors[artist]}", status=self.search_errors[artist]
+            )
         return [
             {
                 "name": title,
@@ -81,10 +90,12 @@ class FakeApi:
 
     def replace_items(self, playlist_id, uris):
         if playlist_id in self.fail_replace_for:
-            raise SpotifyApiError("PUT: HTTP 404 Not found")
+            raise SpotifyApiError(f"PUT: HTTP {self.replace_status}", status=self.replace_status)
         self.replaced.append((playlist_id, list(uris)))
 
     def set_description(self, playlist_id, description):
+        if self.set_description_fails:
+            raise SpotifyApiError("PUT: HTTP 500", status=500)
         self.descriptions.append((playlist_id, description))
 
 
@@ -166,6 +177,70 @@ def test_a_deleted_playlist_falls_back_to_a_fresh_one(session):
     assert r.created and newest.spotify_playlist_id == "pl2" and session.query(PlaylistRun).count() == 2
 
 
+@pytest.mark.parametrize("status", [429, 500, 502, None])
+def test_a_transient_error_updating_the_playlist_never_creates_another_one(session, status):
+    """The app cannot delete playlists, so only a deleted/off-limits one (403/404) may be replaced."""
+    u = seed(session)
+    api = FakeApi(songs("Ninajirachi", "Liked Act", "Swae Lee"))
+    build_playlist(session, u, api, now=NOW)
+    api.fail_replace_for, api.replace_status = {"pl1"}, status
+    with pytest.raises(SpotifyApiError):
+        build_playlist(session, u, api, now=NOW)
+    assert len(api.created) == 1 and session.query(PlaylistRun).count() == 1
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_only_a_gone_playlist_is_replaced(session, status):
+    u = seed(session)
+    api = FakeApi(songs("Ninajirachi", "Liked Act", "Swae Lee"))
+    build_playlist(session, u, api, now=NOW)
+    api.fail_replace_for, api.replace_status = {"pl1"}, status
+    assert build_playlist(session, u, api, now=NOW).created and len(api.created) == 2
+
+
+def test_a_failing_description_update_changes_nothing_else(session):
+    u = seed(session)
+    api = FakeApi(songs("Ninajirachi", "Liked Act", "Swae Lee"))
+    build_playlist(session, u, api, now=NOW)
+    api.set_description_fails = True
+    r = build_playlist(session, u, api, now=NOW)  # contents were replaced; only the cosmetic call failed
+    assert not r.created and len(api.created) == 1 and len(api.replaced) == 2
+
+
+def test_one_failed_search_does_not_sink_the_others(session):
+    u = seed(session)
+    api = FakeApi(songs("Ninajirachi", "Swae Lee"))
+    api.search_errors = {"Liked Act": 500}
+    r = build_playlist(session, u, api, now=NOW)
+    assert r.songs == 3 and r.artists == 2 and r.missing == ["Liked Act"] and not r.partial
+
+
+def test_a_rate_limit_stops_searching_and_builds_with_what_was_found(session):
+    u = seed(session)
+    api = FakeApi(songs("Ninajirachi", "Liked Act", "Swae Lee"))
+    api.search_errors = {"Liked Act": 429}
+    r = build_playlist(session, u, api, now=NOW)
+    assert r.partial and r.songs == 2 and r.artists == 1
+    assert "Swae Lee" not in api.searches  # it stopped at the 429 instead of hammering Spotify
+    assert "slow down" in main.playlist_message(r)
+
+
+def test_a_rate_limit_before_any_song_is_a_clear_message(session):
+    u = seed(session)
+    api = FakeApi({})
+    api.search_errors = {"Ninajirachi": 429}
+    with pytest.raises(NothingToBuild, match="rate-limiting"):
+        build_playlist(session, u, api, now=NOW)
+    assert api.created == []
+
+
+def test_the_route_runs_in_a_worker_thread_not_on_the_event_loop():
+    import inspect
+
+    assert not inspect.iscoroutinefunction(main.playlist)  # blocking Spotify calls must not freeze the server
+    assert inspect.iscoroutinefunction(main.read_form)  # only the tiny body read is async
+
+
 def test_a_failed_fill_still_records_the_new_playlist_so_it_is_reused(session):
     u = seed(session)
     api = FakeApi(songs("Ninajirachi", "Liked Act", "Swae Lee"), fail_replace_for={"pl1"})
@@ -243,10 +318,7 @@ def test_http_api_sends_private_playlists_and_caps_search_and_items(monkeypatch)
         return Resp(201, {"id": "p"})
 
     monkeypatch.setattr(httpx, "request", fake_request)
-    monkeypatch.setattr(
-        httpx, "get", lambda url, **kw: seen.append(("GET", url, kw)) or Resp(200, {"tracks": {"items": []}})
-    )
-    api = spotify.HttpPlaylistApi("tok")
+    api = spotify.HttpPlaylistApi("tok")  # every call, search included, goes through spotify.send
     api.create_playlist("n", "d")
     api.replace_items("p", [f"u{i}" for i in range(150)])
     api.search_tracks('Bad "Name"', limit=50)
@@ -337,7 +409,7 @@ def test_route_survives_a_crash_inside_the_build_and_hides_the_details(session, 
 
 def test_message_wording():
     class R:
-        created, songs, artists, missing = True, 12, 6, ["A", "B", "C", "D", "E", "F"]
+        created, songs, artists, missing, partial = True, 12, 6, ["A", "B", "C", "D", "E", "F"], False
 
     text = main.playlist_message(R())
     assert (

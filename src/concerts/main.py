@@ -160,6 +160,8 @@ def playlist_message(result) -> str:
     if result.missing:
         shown = ", ".join(result.missing[:5]) + (" and more" if len(result.missing) > 5 else "")
         msg += f" Spotify had no songs for: {shown}."
+    if result.partial:
+        msg += " Spotify asked us to slow down, so some artists were skipped; try again in a minute."
     return msg
 
 
@@ -169,13 +171,24 @@ def playlist_api_factory():
     return HttpPlaylistApi
 
 
+async def read_form(request: Request) -> dict[str, list[str]]:
+    """Parse a small urlencoded form body (no extra dependency). Only this tiny step is async."""
+    return parse_qs((await request.body()).decode("utf-8", "replace"), max_num_fields=10)
+
+
 @app.post("/playlist")
-async def playlist(request: Request, session=Depends(db), api_factory=Depends(playlist_api_factory)):
+def playlist(
+    request: Request,
+    form: dict = Depends(read_form),
+    session=Depends(db),
+    api_factory=Depends(playlist_api_factory),
+):
+    """A plain `def`: FastAPI runs it in a worker thread, so ~30 blocking Spotify searches do not
+    freeze the server's event loop for everyone else."""
     uid = request.session.get("user_id")
     user = session.get(User, uid) if uid else None
     if not user:
         raise HTTPException(401, "Not signed in")
-    form = parse_qs((await request.body()).decode("utf-8", "replace"), max_num_fields=10)
     if not csrf_ok(request.session.get("csrf"), (form.get("csrf") or [None])[0]):
         raise HTTPException(403, "Bad form token")
     try:

@@ -66,7 +66,13 @@ def get(access_token: str, path: str, **params) -> dict:
 
 
 class SpotifyApiError(Exception):
-    """A Spotify call failed. The message has the status and Spotify's reason, never a token."""
+    """A Spotify call failed. The message has the status and Spotify's reason, never a token.
+    `status` is the HTTP status, or None for a network failure, so callers can tell "gone" (404)
+    from "slow down" (429) from "try later" (5xx)."""
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 def send(access_token: str, method: str, path: str, *, json: dict | None = None, **params) -> dict:
@@ -87,7 +93,9 @@ def send(access_token: str, method: str, path: str, *, json: dict | None = None,
             reason = (r.json().get("error") or {}).get("message", "")
         except ValueError:
             reason = ""
-        raise SpotifyApiError(f"{method} {path}: HTTP {r.status_code} {reason}".strip()[:200])
+        raise SpotifyApiError(
+            f"{method} {path}: HTTP {r.status_code} {reason}".strip()[:200], status=r.status_code
+        )
     try:
         return r.json() if r.content else {}
     except ValueError:
@@ -105,7 +113,8 @@ class HttpPlaylistApi:
 
     def search_tracks(self, artist: str, limit: int = 10) -> list[dict]:
         q = 'artist:"' + " ".join(artist.replace('"', " ").split()) + '"'
-        r = get(self._token, "/search", q=q, type="track", limit=min(limit, 10))
+        # `send` (not `get`) so a failure is a SpotifyApiError with a status, like every other call here.
+        r = send(self._token, "GET", "/search", q=q, type="track", limit=min(limit, 10))
         return r.get("tracks", {}).get("items", [])
 
     def create_playlist(self, name: str, description: str) -> dict:
