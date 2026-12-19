@@ -291,3 +291,99 @@ def test_cli_returns_nonzero_when_throttled(session, capsys):
     fake = Fake(fail_on="New")
     assert main([], client=fake, session_factory=lambda: nullcontext(session)) == 1
     assert "Stopped early" in capsys.readouterr().out
+
+
+def three_artists(session):
+    names = [{"id": str(i), "name": n} for i, n in enumerate(["Alpha", "Beta", "Gamma"])]
+    session.add(User(spotify_id="u3", profile_json=compute_profile({"short_term": names}, [])))
+    session.commit()
+
+
+class Primary(Fake):
+    source = "wikidata"  # a different provider from the fallback, as in production
+
+
+def test_artists_the_first_provider_cannot_label_get_a_second_try_with_the_fallback(session, capsys):
+    three_artists(session)
+    primary = Primary(
+        {"Alpha": lk(genres=["electronic"]), "Beta": lk("no_match", []), "Gamma": lk("no_match", [])}
+    )
+    fallback = Fake({"Beta": lk(genres=["hip hop"]), "Gamma": lk("no_match", [])})
+    code = main([], client=primary, fallback_client=fallback, session_factory=lambda: nullcontext(session))
+    out = capsys.readouterr().out
+    assert code == 0 and "MusicBrainz fallback: 2 still unlabelled, 2 looked up (1 matched" in out
+    assert fallback.calls == ["Beta", "Gamma"]  # Alpha was already labelled: never sent to the fallback
+    assert session.get(ArtistGenre, "beta").genres == ["hip hop"]
+    assert session.get(ArtistGenre, "beta").source == "musicbrainz"  # provenance is recorded
+
+
+def test_the_fallback_is_skipped_when_everything_is_labelled(session, capsys):
+    three_artists(session)
+    primary = Primary({n: lk(genres=["edm"]) for n in ("Alpha", "Beta", "Gamma")})
+    fallback = Fake()
+    assert (
+        main([], client=primary, fallback_client=fallback, session_factory=lambda: nullcontext(session)) == 0
+    )
+    assert fallback.calls == [] and "MusicBrainz fallback" not in capsys.readouterr().out
+
+
+def test_a_throttled_fallback_is_a_warning_and_keeps_what_it_found(session, capsys):
+    three_artists(session)
+    primary = Primary({n: lk("no_match", []) for n in ("Alpha", "Beta", "Gamma")})
+    fallback = Fake({"Alpha": lk(genres=["house"])}, fail_on="Beta")
+    code = main([], client=primary, fallback_client=fallback, session_factory=lambda: nullcontext(session))
+    out = capsys.readouterr().out
+    assert code == 0 and "MusicBrainz stopped early (the next run continues)" in out
+    assert session.get(ArtistGenre, "alpha").genres == ["house"]  # progress before the throttle is kept
+    assert (
+        session.get(ArtistGenre, "gamma") is None or session.get(ArtistGenre, "gamma").source != "musicbrainz"
+    )
+
+
+def test_a_throttled_primary_still_fails_the_stage_and_skips_the_fallback(session, capsys):
+    three_artists(session)
+    primary = Primary(fail_on="Alpha")
+    fallback = Fake()
+    assert (
+        main([], client=primary, fallback_client=fallback, session_factory=lambda: nullcontext(session)) == 1
+    )
+    assert fallback.calls == []
+
+
+def test_dry_run_never_touches_the_fallback(session):
+    three_artists(session)
+    fallback = Fake()
+    main(
+        ["--dry-run"],
+        client=Primary(),
+        fallback_client=fallback,
+        session_factory=lambda: nullcontext(session),
+    )
+    assert fallback.calls == []
+
+
+def test_the_fallback_works_through_many_unlabelled_artists_over_several_runs(session, monkeypatch, capsys):
+    """More unlabelled artists than one run's budget: no artist may be starved by the ones ahead of it."""
+    import concerts.genres as g
+
+    clock = iter(datetime(2027, 1, 1) + timedelta(minutes=i) for i in range(1000))
+    monkeypatch.setattr(g, "_now", lambda: next(clock))  # a real clock can tie within one test
+    monkeypatch.setattr(g, "FALLBACK_LOOKUPS", 2)
+    names = [f"Artist{i}" for i in range(6)]
+    session.add(
+        User(
+            spotify_id="many",
+            profile_json=compute_profile(
+                {"short_term": [{"id": str(i), "name": n} for i, n in enumerate(names)]}, []
+            ),
+        )
+    )
+    session.commit()
+    tried: list[str] = []
+    for _ in range(3):
+        primary = Primary({n: lk("no_match", []) for n in names})
+        fallback = Fake({n: lk("no_match", []) for n in names})
+        main([], client=primary, fallback_client=fallback, session_factory=lambda: nullcontext(session))
+        tried += fallback.calls
+        assert len(fallback.calls) == 2
+    assert sorted(tried) == sorted(names)  # three runs of two covered all six, none twice

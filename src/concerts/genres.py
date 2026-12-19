@@ -44,6 +44,7 @@ MIN_SCORE = 90
 AMBIGUITY_MARGIN = 5  # another exact-name hit within this many score points => ambiguous
 MAX_GENRES = 5
 RETRY_MISSES_AFTER = timedelta(days=30)
+FALLBACK_LOOKUPS = 40  # MusicBrainz lookups per run for artists Wikidata could not label
 MAX_WAIT = 30.0  # never sleep longer than this for a Retry-After
 
 
@@ -309,9 +310,11 @@ def main(
     argv: list[str] | None = None,
     *,
     client=None,
+    fallback_client=None,
     session_factory=None,
 ) -> int:
-    """`client` overrides the real provider (tests). Default provider is Wikidata."""
+    """`client` / `fallback_client` override the real providers (tests). Default: Wikidata, then
+    MusicBrainz for the artists Wikidata could not label."""
     ap = argparse.ArgumentParser(description="Fill genre cache for artists Spotify gave no genres for")
     ap.add_argument(
         "--dry-run", action="store_true", help="report what would be looked up; no network or writes"
@@ -352,12 +355,45 @@ def main(
             max_lookups=limit,
             retry_misses=args.retry_misses,
         )
+        fallback = None
+        chained = client is None or fallback_client is not None
+        if live is not None and chained and not args.musicbrainz and not res.stopped_early:
+            # Wikidata only knows notable artists. Whatever it could not label gets a second chance
+            # with MusicBrainz (tags from listeners), which also covers smaller acts.
+            labelled = genre_map(session, list(wanted))  # one query, not one per artist
+            left = [(n, k) for k, n in wanted.items() if k not in labelled]
+            # Work through them in rotation: never-tried artists first, then the longest ago. Each
+            # provider rewrites a miss's row, so without this the same first few artists would use
+            # the whole per-run budget every week and the rest would never be tried.
+            tried = {
+                r.norm: r.fetched_at
+                for r in session.scalars(
+                    select(ArtistGenre).where(ArtistGenre.norm.in_([k for _, k in left]))
+                )
+            }
+            left.sort(key=lambda t: tried.get(t[1], datetime.min))  # stable: ties keep strongest-first
+            if left:
+                fallback = enrich(
+                    session,
+                    left,
+                    fallback_client or _real_client(True),
+                    max_lookups=FALLBACK_LOOKUPS,
+                    retry_misses=args.retry_misses,
+                )
     print(
         f"{'DRY RUN: ' if args.dry_run else ''}{res.wanted} artists lack genres: "
         f"{res.already_cached} cached, {res.looked_up} looked up "
         f"({res.matched} matched, {res.no_match} no match, {res.ambiguous} ambiguous), "
         f"{res.deferred} deferred"
     )
+    if fallback:
+        print(
+            f"MusicBrainz fallback: {fallback.wanted} still unlabelled, {fallback.looked_up} looked up "
+            f"({fallback.matched} matched, {fallback.no_match} no match, {fallback.ambiguous} ambiguous), "
+            f"{fallback.deferred} deferred"
+        )
+        if fallback.stopped_early:  # a backup source being throttled is a warning, not a failed stage
+            print(f"MusicBrainz stopped early (the next run continues): {fallback.stopped_early}")
     if res.stopped_early:
         print(f"Stopped early: {res.stopped_early}")
         return 1
