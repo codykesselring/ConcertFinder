@@ -16,6 +16,7 @@ from .playlist import NothingToBuild, build_playlist, latest_playlist
 from .profile import access_token_for, refresh_profile, top_artists_by_weight
 from .security import encrypt
 from .spotify import HttpPlaylistApi, SpotifyApiError
+from .taxonomy import taste_summary
 from .views import (
     render_alerts,
     render_dashboard,
@@ -233,4 +234,5 @@ def dashboard(request: Request, session=Depends(db)):
         genre_note=not profile["has_genres"],
         artist_count=len(profile["artists"]),
         playlist_html=playlist_section(session, user, request),
+        taste=taste_summary(profile),
     )

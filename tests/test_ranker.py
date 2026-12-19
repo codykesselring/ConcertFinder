@@ -76,7 +76,14 @@ def test_message_separates_trusted_listener_from_untrusted_candidates():
     assert msg.count("<listener>") == msg.count("</listener>") == 1
     assert msg.count("<candidates>") == msg.count("</candidates>") == 1
     listener = json.loads(msg.split("<listener>\n")[1].split("\n</listener>")[0])
-    assert listener == {"max_picks": 5, "top_artists": ["Travis Scott"], "top_genres": ["hip hop", "trap"]}
+    assert listener == {
+        "max_picks": 5,
+        "top_artists": ["Travis Scott"],
+        "taste": [],  # this fixture artist has no genre data, so there is no broad split to show
+        "unclassified_percent": 100.0,
+        "also_listens_to": [],
+        "top_genres": ["hip hop", "trap"],
+    }
     cands = json.loads(msg.split("<candidates>\n")[1].split("\n</candidates>")[0])
     assert (
         [c["event_id"] for c in cands] == [1, 2]

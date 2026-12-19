@@ -10,6 +10,7 @@ from collections.abc import Iterable
 from html import escape
 
 from .db import Notification
+from .taxonomy import TasteSummary, label_for
 
 # JamBase requires visible credit once its data is shown to users, linked with rel=nofollow.
 ATTRIBUTION = (
@@ -55,6 +56,16 @@ a.btn.primary{background:var(--accent);border-color:var(--accent);color:#06210f;
 button:hover,a.btn:hover{border-color:var(--accent)}
 button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:#06210f}
 form.fb{display:inline;margin:0}
+ul.bars{list-style:none;margin:6px 0 0;padding:0}
+ul.bars li{display:grid;grid-template-columns:150px 1fr 44px;gap:10px;align-items:center;padding:4px 0;
+font-size:.92rem}
+ul.bars .bar{height:8px;border-radius:99px;background:var(--chip);overflow:hidden}
+ul.bars .bar i{display:block;height:100%;background:var(--accent);border-radius:99px}
+ul.bars .pct{text-align:right;color:var(--muted);font-variant-numeric:tabular-nums}
+ul.bars li.unk .lab{color:var(--muted)}
+ul.bars li.unk .bar i{background:var(--muted);opacity:.5}
+details.more{margin-top:12px}
+details.more summary{cursor:pointer;color:var(--muted);font-size:.88rem}
 .chips{display:flex;flex-wrap:wrap;gap:7px;margin:8px 0 0;padding:0;list-style:none}
 .chips li{background:var(--chip);border-radius:99px;padding:3px 12px;font-size:.88rem}
 .chips li small{color:var(--muted)}
@@ -206,6 +217,7 @@ def render_dashboard(
     genre_note: bool,
     artist_count: int,
     playlist_html: str = "",
+    taste: TasteSummary | None = None,
 ) -> str:
     artist_chips = "".join(
         f"<li>{escape(a['name'])}{' ★' if a['followed'] else ''}"
@@ -231,8 +243,41 @@ def render_dashboard(
         f"{suggestions_html}</section>"
         f"{playlist_html}"
         '<section class="card"><h2>Your listening</h2>'
+        f"{_taste_bars(taste)}"
+        '<h2 style="margin-top:16px">Top artists</h2>'
         f'<ul class="chips">{artist_chips}</ul>'
-        f'<h2 style="margin-top:16px">Top genres</h2><ul class="chips">{genre_chips}</ul>{note}</section>'
+        '<details class="more"><summary>Detailed genres</summary>'
+        f'<ul class="chips">{genre_chips}</ul></details>{note}</section>'
         f"<footer>{ATTRIBUTION}</footer>"
     )
     return page("Concert finder", body)
+
+
+def _taste_bars(taste: TasteSummary | None) -> str:
+    """Broad genres as bars with a share of listening, plus an honest line about artists with no genre
+    data. People describe their taste as 'hip hop, some pop and jazz', not 'cloud rap'."""
+    if not taste or not (taste.shares or taste.uncategorized):
+        return ""
+    rows = "".join(
+        f'<li><span class="lab">{escape(label_for(b))}</span>'
+        f'<span class="bar"><i style="width:{max(pct, 1):.0f}%"></i></span>'
+        f'<span class="pct">{pct:.0f}%</span></li>'
+        for b, pct in taste.shares[:8]
+    )
+    if taste.uncategorized_pct >= 1:
+        rows += (
+            '<li class="unk"><span class="lab">Not categorized yet</span>'
+            f'<span class="bar"><i style="width:{taste.uncategorized_pct:.0f}%"></i></span>'
+            f'<span class="pct">{taste.uncategorized_pct:.0f}%</span></li>'
+        )
+    names = ", ".join(escape(n) for n in taste.uncategorized[:8])
+    more = f" and {len(taste.uncategorized) - 8} more" if len(taste.uncategorized) > 8 else ""
+    unknown = (
+        f'<p class="note">No genre information found for {names}{more}, so they are not counted above.</p>'
+        if taste.uncategorized
+        else ""
+    )
+    return (
+        '<p class="lede">Your taste at a glance, as a share of what you listen to.</p>'
+        f'<ul class="bars">{rows}</ul>{unknown}'
+    )

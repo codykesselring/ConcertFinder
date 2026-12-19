@@ -23,10 +23,11 @@ from sqlalchemy.orm import Session, selectinload
 
 from .alerts import lookahead_window
 from .db import Event, User
-from .taxonomy import bucket_weights, buckets_for
+from .taxonomy import bucket_weights, buckets_for, taste_summary
 
 DEFAULT_TOP = 40
 DEFAULT_EXPLORE = 8
+MIN_FLOOR_WEIGHT = 0.3  # dampened weight; about 9% of the biggest taste's share
 
 
 @dataclass
@@ -45,6 +46,47 @@ class Candidate:
 
 def user_bucket_weights(profile: dict) -> dict[str, float]:
     return bucket_weights(profile.get("genres", {}))
+
+
+def scoring_weights(profile: dict) -> dict[str, float]:
+    """Bucket weights for ranking, with the winner-take-all edge taken off (square root).
+
+    Built from each artist's share of listening (taste_summary), so ten micro-genres of rap count as
+    one rap taste instead of ten. A listener who is 50% rap and 25% pop gets pop 0.71 (raw it would be
+    0.5): pop is a real taste, not noise. The biggest bucket stays 1.0. Profiles whose artists carry
+    no genres fall back to the genre totals."""
+    shares = dict(taste_summary(profile).shares)
+    if not shares:
+        return {b: round(w**0.5, 4) for b, w in user_bucket_weights(profile).items()}
+    top = max(shares.values())
+    return {b: round((s / top) ** 0.5, 4) for b, s in shares.items()}
+
+
+def select_diverse(ranked: list[Candidate], weights: dict[str, float], top: int) -> list[Candidate]:
+    """Pick `top` candidates so each of the listener's tastes gets a share of the slots roughly in
+    proportion to its (dampened) weight, then fill any leftover slots by score. Without this, a
+    50%-rap listener's whole shortlist is rap and the other half of their taste never gets a look."""
+    if len(ranked) <= top:
+        return list(ranked)
+    total = sum(weights.values()) or 1.0
+    # A taste below MIN_FLOOR_WEIGHT (a few percent of listening) is not guaranteed a slot; it can
+    # still win one on score in the leftover pass.
+    quota = {b: max(1 if w >= MIN_FLOOR_WEIGHT else 0, int(top * w / total)) for b, w in weights.items()}
+    taken: dict[str, int] = {}
+    picked: list[Candidate] = []
+    for c in ranked:  # `ranked` is best-first, so each bucket's quota goes to its best candidates
+        b = max(c.matched_buckets, key=lambda x: (weights.get(x, 0.0), x))
+        if taken.get(b, 0) < quota.get(b, 0):
+            picked.append(c)
+            taken[b] = taken.get(b, 0) + 1
+    chosen_ids = {id(c) for c in picked}
+    for c in ranked:  # leftover slots: best remaining
+        if len(picked) >= top:
+            break
+        if id(c) not in chosen_ids:
+            picked.append(c)
+    picked.sort(key=lambda c: (-c.score, c.starts_at, c.event_id))
+    return picked[:top]
 
 
 def performer_score(genres: list[str] | None, weights: dict[str, float]) -> tuple[float, list[str]]:
@@ -74,7 +116,7 @@ def find_candidates(
     explore: int = DEFAULT_EXPLORE,
 ) -> list[Candidate]:
     now = now or datetime.now()
-    weights = user_bucket_weights(profile)
+    weights = scoring_weights(profile)
     listened = {a["norm"] for a in profile.get("artists", {}).values() if a.get("norm")}
     start, end = lookahead_window(user, now)
 
@@ -107,7 +149,7 @@ def find_candidates(
             best_per_artist[key] = cand  # events are in date order, so ties keep the soonest show
 
     ranked = sorted(best_per_artist.values(), key=lambda c: (-c.score, c.starts_at, c.event_id))
-    chosen = [c for c in ranked if c.score > 0][:top]
+    chosen = select_diverse([c for c in ranked if c.score > 0], weights, top)
     rest = [c for c in ranked if c.score == 0]  # disjoint from `chosen`, which only holds score > 0
     rest.sort(key=lambda c: _explore_key(c.event_id, now))
     for c in rest[:explore]:

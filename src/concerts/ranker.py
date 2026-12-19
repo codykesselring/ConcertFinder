@@ -25,8 +25,11 @@ from pydantic import BaseModel, Field, ValidationError
 
 from .discovery import Candidate
 from .llm import LlmClient, LlmError
+from .taxonomy import artists_outside_top_taste, label_for, taste_summary
 
-PROMPT_VERSION = "discovery_v1"
+PROMPT_VERSION = "discovery_v2"  # v2: the model also sees the broad taste split (see prompts/)
+TASTE_SHOWN = 8
+OTHER_ARTISTS_SHOWN = 8
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 MAX_REASON_CHARS = 160
 MAX_EXPLORE_PICKS = 2
@@ -116,9 +119,17 @@ def data_json(obj: object) -> str:
 
 def listener_block(profile: dict, max_picks: int) -> dict:
     artists = sorted(profile.get("artists", {}).values(), key=lambda a: -a["weight"])
+    summary = taste_summary(profile)
     return {
         "max_picks": max_picks,
         "top_artists": [clean_text(a["name"], 60) for a in artists[:TOP_ARTISTS_SHOWN]],
+        # The broad split and the artists outside the biggest slice, so the model sees the whole
+        # person. The fine genres alone (ten flavours of rap) made a mixed listener look one-note.
+        "taste": [{"genre": label_for(b), "percent": pct} for b, pct in summary.shares[:TASTE_SHOWN]],
+        "unclassified_percent": summary.uncategorized_pct,
+        "also_listens_to": [
+            clean_text(n, 60) for n in artists_outside_top_taste(profile, OTHER_ARTISTS_SHOWN)
+        ],
         "top_genres": [clean_text(g, 40) for g in list(profile.get("genres", {}))[:TOP_GENRES_SHOWN]],
     }
 
