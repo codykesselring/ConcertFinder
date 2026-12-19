@@ -32,6 +32,7 @@ header.top{display:flex;align-items:baseline;justify-content:space-between;gap:1
 margin-bottom:22px}
 header.top h1{margin:0;font-size:1.55rem;letter-spacing:-.01em}
 header.top .sub{color:var(--muted);font-size:.9rem}
+a.plink{font-weight:600;color:var(--accent,#1db954)}
 a{color:var(--accent-ink)}
 section.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 20px;
 margin:0 0 18px}
@@ -236,12 +237,16 @@ def render_alerts(
     return f'<ul class="shows">{"".join(items)}</ul>' + tail
 
 
-def render_playlist_bar(url: str | None, artist: str) -> str:
-    """Header link to the listener's Spotify playlist, naming the artist it currently holds."""
+def render_playlist_bar(url: str | None, artist: str = "") -> str:
+    """Header button that opens the listener's Spotify playlist. Shown whenever one exists, and names the
+    artist it currently holds (or says it is empty)."""
     safe = _safe_url(url)
-    if not safe or not artist:
+    if not safe:
         return ""
-    return f'<a href="{escape(safe, quote=True)}" rel="noopener">Your playlist: {escape(artist)}</a> · '
+    label = f"Open your playlist: {escape(artist)}" if artist else "Open your playlist (empty)"
+    return (
+        f'<a class="plink" href="{escape(safe, quote=True)}" target="_blank" rel="noopener">{label} ↗</a> · '
+    )
 
 
 def render_dashboard(

@@ -554,11 +554,10 @@ def test_the_csrf_token_is_escaped_in_the_button(session):
 
 
 def test_the_header_links_to_the_playlist_only_when_there_is_one():
-    assert (
-        render_playlist_bar(None, "A") == "" and render_playlist_bar("https://open.spotify.com/p/x", "") == ""
-    )
+    assert render_playlist_bar(None, "A") == ""
+    assert "Open your playlist (empty)" in render_playlist_bar("https://open.spotify.com/p/x", "")
     bar = render_playlist_bar("https://open.spotify.com/p/x", "A <b>")
-    assert 'href="https://open.spotify.com/p/x"' in bar and "Your playlist: A &lt;b&gt;" in bar
+    assert 'href="https://open.spotify.com/p/x"' in bar and "Open your playlist: A &lt;b&gt;" in bar
     assert render_playlist_bar("javascript:alert(1)", "A") == ""  # only http(s) links are ever emitted
 
 
@@ -568,7 +567,7 @@ def test_the_dashboard_state_reads_the_database_only(session):
     add_to_playlist(session, u, api, suggestion(session, u, "A"), now=NOW)
     searches = len(api.searches)
     keys, bar = main.playlist_state(session, u)
-    assert keys == {"a"} and "Your playlist: A" in bar and len(api.searches) == searches
+    assert keys == {"a"} and "Open your playlist: A" in bar and len(api.searches) == searches
 
 
 def test_end_to_end_press_then_dashboard_shows_state_message_and_link_once(session, monkeypatch):
@@ -592,12 +591,12 @@ def test_end_to_end_press_then_dashboard_shows_state_message_and_link_once(sessi
     c = client_for(session, FakeApi(songs("Swae Lee")), u.id)
 
     before = c.get("/dashboard").text
-    assert "+ Playlist" in before and "✓ In playlist" not in before and "Your playlist:" not in before
+    assert "+ Playlist" in before and "✓ In playlist" not in before and "Open your playlist" not in before
 
     press(c, n)
     after = c.get("/dashboard").text
     assert "✓ In playlist" in after and "Your playlist now has 3 songs by Swae Lee." in after
-    assert "Your playlist: Swae Lee" in after and 'href="https://open.spotify.com/playlist/pl1"' in after
+    assert "Open your playlist: Swae Lee" in after and 'href="https://open.spotify.com/playlist/pl1"' in after
     again = c.get("/dashboard").text
     assert "Your playlist now has" not in again and "✓ In playlist" in again  # the message is shown once
 
