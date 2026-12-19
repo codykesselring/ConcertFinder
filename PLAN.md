@@ -127,3 +127,5 @@ Consequences to design for:
 - Handle rate limits and empty results gracefully; spend small API quotas deliberately.
 - Report any deprecated or restricted endpoint before working around it.
 - One branch and one PR per change; address review findings or explain why not.
+
+**Schema stopgap (dev only):** `init_db()` adds known nullable columns that an older local SQLite file lacks (`db.ADDED_COLUMNS`, currently `notifications.subject`). It never alters or drops anything else. A deployed database still needs Alembic first.
