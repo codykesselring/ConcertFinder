@@ -1,40 +1,40 @@
-"""Build the user's concert playlist: songs by the artists playing near them.
+"""The listener's concert playlist, built one artist at a time from the shows on their dashboard.
 
-Order of priority: artists they listen to who are playing soon (alerts, up to 2 songs each), then
-suggestions they liked, then the remaining suggestions they have not rejected (1 song each).
-
-Nothing is created until the listener has seen a preview (`targets_for`, built from the database with
-no Spotify calls, each artist with a reason) and confirmed the artists they want.
+Every show has a "+ Playlist" button. Pressing it looks up songs by that artist and adds them to the
+user's ONE private Spotify playlist; pressing it again removes them. The artists the listener chose
+are stored (`PlaylistEntry`), and the Spotify playlist is always rewritten from that list, so the two
+cannot drift apart and every press is safe to repeat.
 
 Constraints learned from the live API (see spotify.py): an artist's top tracks are not available to
 this app, so songs come from a search for that exact artist; and an app cannot delete a playlist, so
-there is ONE playlist per user that is updated in place, never a new one per click.
+there is ONE playlist per user, created once and updated in place. A new one is made only when
+Spotify says the old one is gone, because every extra playlist is permanent clutter.
 """
 
 from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .alerts import upcoming_alerts
-from .db import Notification, PlaylistRun, User
-from .feedback import upcoming_suggestions
+from .db import Notification, PlaylistEntry, PlaylistRun, User
 from .profile import normalize_name
 from .spotify import SpotifyApiError
 
 log = logging.getLogger(__name__)
 
 MAX_ARTISTS = 30
-ALERT_TRACKS = 2
-MAX_URIS = 100
+ALERT_TRACKS = 2  # artists the listener already plays get two songs, new artists one
+SUGGESTION_TRACKS = 1
+MAX_URIS = 100  # one Spotify request; 30 artists x 2 songs fits with room to spare
 PLAYLIST_NAME = "Seattle shows (Concert Finder)"
 GONE_STATUSES = {403, 404}  # the playlist was deleted, or is no longer writable by this app
+ALERT_KIND = "listening_match"
+SUGGESTION_KIND = "discovery"
 
 
 class PlaylistApi(Protocol):
@@ -44,62 +44,34 @@ class PlaylistApi(Protocol):
     def set_description(self, playlist_id: str, description: str) -> None: ...
 
 
-@dataclass
-class Target:
-    artist: str
-    tracks: int  # how many songs to take
-    key: str = ""  # normalized name; the id a preview checkbox posts back
-    reason: str = ""  # why the listener might want this artist (shown in the preview)
-    kind: str = "suggestion"  # "alert" (they already listen) or "suggestion"
-    starts_at: datetime | None = None
-    venue: str | None = None
-    similar: list[str] = field(default_factory=list)  # artists the listener plays that this resembles
-
-
-@dataclass
-class PlaylistResult:
-    url: str | None
-    songs: int
-    artists: int
-    missing: list[str] = field(default_factory=list)
-    created: bool = False
-    partial: bool = False  # Spotify rate-limited us part-way, so later artists were not searched
-
-
-class NothingToBuild(Exception):
-    """No alerts or suggestions yet, so there is nothing to put in a playlist."""
+class PlaylistError(Exception):
+    """Something the listener should be told about. The message is safe to show as it is."""
 
 
 _ROLE = re.compile(r"\s*\((headliner|support)\)\s*$", re.I)
 
 
-def targets_for(session: Session, user: User, *, now: datetime | None = None) -> list[Target]:
-    """Artists to include, best first, one entry per artist (by normalized name)."""
-    now = now or datetime.now()
-    ordered: list[Target] = []
-    seen: set[str] = set()
+def artist_for(n: Notification) -> str:
+    """The artist a show card is about: the performer named on the notification, else the headliner."""
+    if n.kind == ALERT_KIND:
+        return (_ROLE.sub("", n.reason or "") or n.event.artist_name).strip()
+    return (n.subject or n.event.artist_name).strip()
 
-    def add(
-        name: str | None, tracks: int, n: Notification, kind: str, reason: str, similar: list | None = None
-    ) -> None:
-        name = (name or "").strip()
-        key = normalize_name(name)
-        if name and key and key not in seen and len(ordered) < MAX_ARTISTS:
-            seen.add(key)
-            ordered.append(
-                Target(name, tracks, key, reason, kind, n.event.starts_at, n.event.venue, list(similar or []))
-            )
 
-    for n in upcoming_alerts(session, user, now=now):
-        name = _ROLE.sub("", n.reason or "") or n.event.artist_name
-        add(name, ALERT_TRACKS, n, "alert", "You already listen to them, and they are playing near you.")
-    suggestions = upcoming_suggestions(session, user, now=now, limit=MAX_ARTISTS)
-    for n in sorted(suggestions, key=lambda n: n.feedback != "liked"):  # liked first, stable otherwise
-        why = (n.reason or "").strip() or "Playing near you, and close to what you listen to."
-        if n.feedback == "liked":
-            why += " You liked this suggestion."
-        add(n.subject or n.event.artist_name, 1, n, "suggestion", why, n.similar)
-    return ordered
+def key_for(n: Notification) -> str:
+    return normalize_name(artist_for(n))
+
+
+def entries_for(session: Session, user: User) -> list[PlaylistEntry]:
+    return list(
+        session.scalars(
+            select(PlaylistEntry).where(PlaylistEntry.user_id == user.id).order_by(PlaylistEntry.id)
+        )
+    )
+
+
+def playlist_keys(session: Session, user: User) -> set[str]:
+    return {e.key for e in entries_for(session, user)}
 
 
 def pick_tracks(api: PlaylistApi, artist: str, count: int) -> list[str]:
@@ -118,92 +90,99 @@ def pick_tracks(api: PlaylistApi, artist: str, count: int) -> list[str]:
     return uris
 
 
-def build_playlist(
-    session: Session,
-    user: User,
-    api: PlaylistApi,
-    *,
-    now: datetime | None = None,
-    only: set[str] | None = None,
-) -> PlaylistResult:
-    """Create the user's playlist, or replace the contents of the one made earlier.
-
-    `only` is the set of artist keys the listener ticked in the preview. It can only NARROW the list:
-    keys that are not in the server's own targets are ignored, so a forged form adds nothing."""
-    now = now or datetime.now()
-    targets = targets_for(session, user, now=now)
-    if not targets:
-        raise NothingToBuild("No upcoming alerts or suggestions yet")
-    if only is not None:
-        targets = [t for t in targets if t.key in only]
-        if not targets:
-            raise NothingToBuild("No artists were selected")
-
-    uris: list[str] = []
-    missing: list[str] = []
-    used = 0
-    rate_limited = False
-    for t in targets:
-        try:
-            found = [u for u in pick_tracks(api, t.artist, t.tracks) if u not in uris]
-        except SpotifyApiError as e:
-            if e.status == 429:  # Spotify says slow down: stop searching, keep what we have
-                rate_limited = True
-                break
-            log.warning("song search failed for one artist (user %s): %s", user.id, e)
-            missing.append(t.artist)  # one failed search must not sink the other 29
-            continue
-        if found:
-            uris.extend(found)
-            used += 1
-        else:
-            missing.append(t.artist)
-        if len(uris) >= MAX_URIS:
-            break
-    uris = uris[:MAX_URIS]
-    if not uris:
-        if rate_limited:
-            raise NothingToBuild("Spotify is rate-limiting requests right now; try again in a minute")
-        raise NothingToBuild("Spotify had no songs for any of these artists")
-
-    description = f"Songs by artists playing near Seattle. Updated {now:%b %d, %Y}."
-    last = session.scalars(
+def latest_playlist(session: Session, user: User) -> PlaylistRun | None:
+    return session.scalars(
         select(PlaylistRun).where(PlaylistRun.user_id == user.id).order_by(PlaylistRun.id.desc())
     ).first()
-    created, url = False, last.url if last else None
+
+
+def _all_uris(entries: list[PlaylistEntry]) -> list[str]:
+    uris: list[str] = []
+    for e in entries:
+        uris.extend(u for u in e.uris if u not in uris)
+    return uris[:MAX_URIS]
+
+
+def sync_playlist(session: Session, user: User, api: PlaylistApi, *, now: datetime | None = None) -> None:
+    """Make the Spotify playlist hold exactly the chosen artists' songs. Safe to call repeatedly."""
+    now = now or datetime.now()
+    uris = _all_uris(entries_for(session, user))
+    last = latest_playlist(session, user)
+    if last is None and not uris:
+        return  # nothing chosen and nothing made: do not create an empty playlist
+    description = f"Songs by artists playing near Seattle. Updated {now:%b %d, %Y}."
     if last:
         try:
             api.replace_items(last.spotify_playlist_id, uris)
         except SpotifyApiError as e:
             # Make a new playlist ONLY when Spotify says the old one is gone or off-limits. Anything
-            # else (429, 5xx, network) is transient: re-raise so the user retries. A new playlist can
-            # never be deleted by this app, so every needless one would be permanent clutter.
+            # else (429, 5xx, network) is transient: re-raise so the listener retries. A new playlist
+            # can never be deleted by this app, so every needless one would be permanent clutter.
             if e.status not in GONE_STATUSES:
                 raise
-            log.warning(
-                "existing playlist for user %s is gone (HTTP %s); creating a new one", user.id, e.status
-            )
+            log.warning("playlist for user %s is gone (HTTP %s); creating a new one", user.id, e.status)
             last = None
         else:
             try:  # cosmetic: a failure here must not trigger anything
                 api.set_description(last.spotify_playlist_id, description)
             except SpotifyApiError as e:
                 log.warning("could not update the playlist description: %s", e)
-    if not last:
+    if last is None:
         made = api.create_playlist(PLAYLIST_NAME, description)
         url = (made.get("external_urls") or {}).get("spotify")
-        # Record it BEFORE filling it: if filling fails, the next click reuses this playlist instead
+        # Record it BEFORE filling it: if filling fails, the next press reuses this playlist instead
         # of creating another one that the app can never delete.
         session.add(PlaylistRun(user_id=user.id, spotify_playlist_id=made["id"], url=url))
         session.commit()
         api.replace_items(made["id"], uris)
-        created = True
-    return PlaylistResult(
-        url=url, songs=len(uris), artists=used, missing=missing, created=created, partial=rate_limited
-    )
 
 
-def latest_playlist(session: Session, user: User) -> PlaylistRun | None:
-    return session.scalars(
-        select(PlaylistRun).where(PlaylistRun.user_id == user.id).order_by(PlaylistRun.id.desc())
+def add_to_playlist(
+    session: Session, user: User, api: PlaylistApi, n: Notification, *, now: datetime | None = None
+) -> str:
+    """Add the show's artist (their songs) to the playlist. Returns the message to show the listener."""
+    artist, key = artist_for(n), key_for(n)
+    if not key:
+        raise PlaylistError("This show has no artist name to add.")
+    existing = entries_for(session, user)
+    if any(e.key == key for e in existing):
+        return f"{artist} is already in your playlist."
+    if len(existing) >= MAX_ARTISTS:
+        raise PlaylistError(f"Your playlist is full ({MAX_ARTISTS} artists). Remove one first.")
+    tracks = ALERT_TRACKS if n.kind == ALERT_KIND else SUGGESTION_TRACKS
+    uris = pick_tracks(api, artist, tracks)
+    if not uris:
+        raise PlaylistError(f"Spotify had no songs for {artist}.")
+    entry = PlaylistEntry(user_id=user.id, key=key, artist=artist[:160], uris=uris)
+    session.add(entry)
+    session.commit()
+    try:
+        sync_playlist(session, user, api, now=now)
+    except Exception:
+        # Keep the page truthful: it must not say "in your playlist" if Spotify never got the songs.
+        session.delete(entry)
+        session.commit()
+        raise
+    count = len(uris)
+    return f"Added {artist} to your playlist ({count} song{'s' if count != 1 else ''})."
+
+
+def remove_from_playlist(
+    session: Session, user: User, api: PlaylistApi, n: Notification, *, now: datetime | None = None
+) -> str:
+    key, artist = key_for(n), artist_for(n)
+    entry = session.scalars(
+        select(PlaylistEntry).where(PlaylistEntry.user_id == user.id, PlaylistEntry.key == key)
     ).first()
+    if entry is None:
+        return f"{artist} is not in your playlist."
+    saved = (entry.key, entry.artist, list(entry.uris))
+    session.delete(entry)
+    session.commit()
+    try:
+        sync_playlist(session, user, api, now=now)
+    except Exception:
+        session.add(PlaylistEntry(user_id=user.id, key=saved[0], artist=saved[1], uris=saved[2]))
+        session.commit()  # Spotify still has the songs, so the page must keep saying so
+        raise
+    return f"Removed {artist} from your playlist."

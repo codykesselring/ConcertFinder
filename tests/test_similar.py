@@ -146,23 +146,6 @@ def test_suggestions_show_similar_artists_escaped(session):
     assert "Sounds like" not in render_suggestions([n], "tok")
 
 
-def test_playlist_preview_carries_and_shows_the_similar_artists(session):
-    from concerts.playlist import targets_for
-    from concerts.views import render_playlist_card
-
-    u = User(spotify_id="u")
-    session.add(u)
-    session.commit()
-    e = make_event(session, "Swae Lee")
-    session.add(
-        Notification(user_id=u.id, event_id=e.id, kind="discovery", reason="Fits.", similar=["Yeat"], score=5)
-    )
-    session.commit()
-    targets = targets_for(session, u, now=WHEN)
-    assert targets[0].similar == ["Yeat"]
-    assert "Sounds like artists you play: Yeat" in render_playlist_card(None, False, "t", targets=targets)
-
-
 def test_a_long_similar_list_trims_that_pick_instead_of_rejecting_the_reply():
     names = ["Yeat", "Travis Scott", "Sade"] + [f"Nobody {i}" for i in range(20)]
     got = validate_picks(data(names), [cand(1)], 5, shown_artists(PROFILE))

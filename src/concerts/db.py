@@ -149,6 +149,20 @@ class PlaylistRun(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
+class PlaylistEntry(Base):
+    """An artist the listener chose to put in their playlist, and the songs found for them. The
+    Spotify playlist is always rewritten from these rows, so the page and Spotify cannot disagree."""
+
+    __tablename__ = "playlist_entries"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    key: Mapped[str] = mapped_column(String(160))  # normalized artist name
+    artist: Mapped[str] = mapped_column(String(160))
+    uris: Mapped[list] = mapped_column(JSON, default=list)  # Spotify track uris
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    __table_args__ = (UniqueConstraint("user_id", "key"),)
+
+
 # Columns added after a table first shipped. `create_all` never alters an existing table, so a local
 # database created by an older version would break. This stopgap only ADDs missing nullable columns
 # (SQLite dev). A deployed database needs real migrations (Alembic) first; see PLAN.md.

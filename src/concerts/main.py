@@ -4,15 +4,24 @@ from urllib.parse import parse_qs
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
+from sqlalchemy import select
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import spotify
 from .alerts import refresh_alerts, upcoming_alerts
 from .config import settings
-from .db import SessionLocal, User, init_db
+from .db import Notification, SessionLocal, User, init_db
 from .feedback import csrf_ok, new_csrf_token, set_feedback, upcoming_suggestions
 from .genres import with_genres
-from .playlist import NothingToBuild, build_playlist, latest_playlist, targets_for
+from .playlist import (
+    ALERT_KIND,
+    SUGGESTION_KIND,
+    PlaylistError,
+    add_to_playlist,
+    entries_for,
+    latest_playlist,
+    remove_from_playlist,
+)
 from .profile import access_token_for, refresh_profile, top_artists_by_weight
 from .security import encrypt
 from .spotify import HttpPlaylistApi, SpotifyApiError
@@ -22,7 +31,7 @@ from .views import (
     render_dashboard,
     render_error,
     render_home,
-    render_playlist_card,
+    render_playlist_bar,
     render_suggestions,
 )
 
@@ -100,12 +109,16 @@ def callback(request: Request, code: str = "", state: str = "", session=Depends(
     return RedirectResponse("/dashboard")
 
 
-def shows_section(session, user: User, profile: dict, *, credit: bool = True) -> str:
+def shows_section(
+    session, user: User, profile: dict, *, credit: bool = True, csrf: str = "", in_playlist=None, flash=None
+) -> str:
     """HTML for the user's show alerts. DB-only (events were synced earlier); a failure here must
     never take down the rest of the dashboard, so it degrades to a notice."""
     try:
         refresh_alerts(session, user, profile)
-        return render_alerts(upcoming_alerts(session, user), credit=credit)
+        return render_alerts(
+            upcoming_alerts(session, user), credit=credit, csrf=csrf, in_playlist=in_playlist, flash=flash
+        )
     except Exception:
         log.exception("alert matching failed")
         session.rollback()
@@ -119,10 +132,14 @@ def csrf_token(request: Request) -> str:
     return token
 
 
-def suggestions_section(session, user: User, csrf: str, *, credit: bool = True) -> str:
+def suggestions_section(
+    session, user: User, csrf: str, *, credit: bool = True, in_playlist=None, flash=None
+) -> str:
     """Discovery picks written by the weekly run. DB-only; degrades to a notice like the alerts."""
     try:
-        return render_suggestions(upcoming_suggestions(session, user), csrf, credit=credit)
+        return render_suggestions(
+            upcoming_suggestions(session, user), csrf, credit=credit, in_playlist=in_playlist, flash=flash
+        )
     except Exception:
         log.exception("loading suggestions failed")
         session.rollback()
@@ -143,30 +160,16 @@ async def feedback(notification_id: int, request: Request, session=Depends(db)):
     return RedirectResponse("/dashboard", status_code=303)
 
 
-def playlist_section(session, user: User, request: Request) -> str:
-    """The playlist card. The one-time message about the last click is shown once, then dropped."""
-    flash = request.session.pop("flash", None)
+def playlist_state(session, user: User) -> tuple[set[str], str]:
+    """(keys of the artists in the listener's playlist, the header link). DB only, never blocks the page."""
     try:
+        entries = entries_for(session, user)
         last = latest_playlist(session, user)
-        targets = targets_for(session, user)  # database only: no Spotify call to draw the preview
-        return render_playlist_card(
-            last.url if last else None, last is not None, csrf_token(request), flash, targets
-        )
+        return {e.key for e in entries}, render_playlist_bar(last.url if last else None, len(entries))
     except Exception:
-        log.exception("loading playlist card failed")
+        log.exception("loading playlist state failed")
         session.rollback()
-        return ""
-
-
-def playlist_message(result) -> str:
-    verb = "Created" if result.created else "Updated"
-    msg = f"{verb} your playlist: {result.songs} songs from {result.artists} artists."
-    if result.missing:
-        shown = ", ".join(result.missing[:5]) + (" and more" if len(result.missing) > 5 else "")
-        msg += f" Spotify had no songs for: {shown}."
-    if result.partial:
-        msg += " Spotify asked us to slow down, so some artists were skipped; try again in a minute."
-    return msg
+        return set(), ""
 
 
 def playlist_api_factory():
@@ -180,38 +183,56 @@ async def read_form(request: Request) -> dict[str, list[str]]:
     return parse_qs((await request.body()).decode("utf-8", "replace"), max_num_fields=60)
 
 
-@app.post("/playlist")
-def playlist(
+@app.post("/playlist/{notification_id}")
+def playlist_toggle(
+    notification_id: int,
     request: Request,
     form: dict = Depends(read_form),
     session=Depends(db),
     api_factory=Depends(playlist_api_factory),
 ):
-    """A plain `def`: FastAPI runs it in a worker thread, so ~30 blocking Spotify searches do not
-    freeze the server's event loop for everyone else."""
+    """Add this show's artist to the listener's playlist, or take them out. A plain `def`: FastAPI runs
+    it in a worker thread, so the blocking Spotify calls do not freeze the server for everyone else."""
     uid = request.session.get("user_id")
     user = session.get(User, uid) if uid else None
     if not user:
         raise HTTPException(401, "Not signed in")
     if not csrf_ok(request.session.get("csrf"), (form.get("csrf") or [None])[0]):
         raise HTTPException(403, "Bad form token")
+    n = session.scalars(
+        select(Notification).where(
+            Notification.id == notification_id,
+            Notification.user_id == user.id,  # only the listener's own shows
+            Notification.kind.in_([ALERT_KIND, SUGGESTION_KIND]),
+        )
+    ).first()
+    if n is None:
+        raise HTTPException(404, "No such show")
+    action = (form.get("action") or [""])[0]
+    if action not in ("add", "remove"):
+        raise HTTPException(400, "Unknown action")
+    request.session["flash_id"] = n.id  # the message is shown on the show that was pressed
     try:
-        picked = {k for k in form.get("pick", []) if k}
-        result = build_playlist(session, user, api_factory(access_token_for(user)), only=picked)
-        request.session["flash"] = playlist_message(result)
-    except NothingToBuild as e:
-        request.session["flash"] = f"{e}."
+        api = api_factory(access_token_for(user))
+        if action == "add" and n.feedback == "rejected":
+            raise PlaylistError("You marked this suggestion as not for you.")
+        change = add_to_playlist if action == "add" else remove_from_playlist
+        request.session["flash"] = change(session, user, api, n)
+    except PlaylistError as e:
+        request.session["flash"] = str(e)
     except SpotifyApiError as e:
-        log.warning("playlist build failed for user %s: %s", user.id, e)
+        log.warning("playlist change failed for user %s: %s", user.id, e)
         session.rollback()
         request.session["flash"] = (
-            "Spotify refused the request, so the playlist was not updated. Try again later."
+            "Spotify asked us to slow down. Try again in a minute."
+            if e.status == 429
+            else "Spotify refused the request, so the playlist was not changed. Try again later."
         )
     except Exception:
-        log.exception("playlist build crashed for user %s", user.id)
+        log.exception("playlist change crashed for user %s", user.id)
         session.rollback()
-        request.session["flash"] = "Something went wrong building the playlist."
-    return RedirectResponse("/dashboard", status_code=303)
+        request.session["flash"] = "Something went wrong updating the playlist."
+    return RedirectResponse(f"/dashboard#show-{n.id}", status_code=303)
 
 
 @app.get("/dashboard", response_class=HTMLResponse)
@@ -229,14 +250,22 @@ def dashboard(request: Request, session=Depends(db)):
     except Exception:
         log.exception("genre cache read failed")
         session.rollback()
+    csrf = csrf_token(request)
+    in_playlist, bar = playlist_state(session, user)
+    text, shown_on = request.session.pop("flash", None), request.session.pop("flash_id", None)
+    flash = (shown_on, text) if text and shown_on else None  # one-time, shown on the show that was pressed
     return render_dashboard(
         name=user.display_name or "",
-        alerts_html=shows_section(session, user, profile, credit=False),
-        suggestions_html=suggestions_section(session, user, csrf_token(request), credit=False),
+        alerts_html=shows_section(
+            session, user, profile, credit=False, csrf=csrf, in_playlist=in_playlist, flash=flash
+        ),
+        suggestions_html=suggestions_section(
+            session, user, csrf, credit=False, in_playlist=in_playlist, flash=flash
+        ),
         artists=top_artists_by_weight(profile, 12),
         genres=list(profile["genres"].items())[:10],
         genre_note=not profile["has_genres"],
         artist_count=len(profile["artists"]),
-        playlist_html=playlist_section(session, user, request),
+        playlist_bar=bar,
         taste=taste_summary(profile),
     )
