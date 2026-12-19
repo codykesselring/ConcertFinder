@@ -1,9 +1,10 @@
-"""The listener's concert playlist, built one artist at a time from the shows on their dashboard.
+"""The listener's concert playlist: ONE playlist that holds the artist they chose most recently.
 
-Every show has a "+ Playlist" button. Pressing it looks up songs by that artist and adds them to the
-user's ONE private Spotify playlist; pressing it again removes them. The artists the listener chose
-are stored (`PlaylistEntry`), and the Spotify playlist is always rewritten from that list, so the two
-cannot drift apart and every press is safe to repeat.
+Every show has a "+ Playlist" button. Pressing it looks up several songs by that artist and puts
+them in the user's ONE private Spotify playlist, replacing whatever artist was there before; pressing
+it again on the same artist empties it. The chosen artist is stored (`PlaylistEntry`), and the
+Spotify playlist is always rewritten from the stored entries, so the two cannot drift apart and
+every press is safe to repeat.
 
 Constraints learned from the live API (see spotify.py): an artist's top tracks are not available to
 this app, so songs come from a search for that exact artist; and an app cannot delete a playlist, so
@@ -29,10 +30,8 @@ from .spotify import SpotifyApiError
 
 log = logging.getLogger(__name__)
 
-MAX_ARTISTS = 30
-ALERT_TRACKS = 2  # artists the listener already plays get two songs, new artists one
-SUGGESTION_TRACKS = 1
-MAX_URIS = 100  # one Spotify request; 30 artists x 2 songs fits with room to spare
+TRACKS = 10  # songs per artist: the most Spotify's search returns for one request
+MAX_URIS = 100  # one Spotify request
 PLAYLIST_NAME = "Seattle shows (Concert Finder)"
 GONE_STATUSES = {403, 404}  # the playlist was deleted, or is no longer writable by this app
 ALERT_KIND = "listening_match"
@@ -171,7 +170,8 @@ def sync_playlist(session: Session, user: User, api: PlaylistApi, *, now: dateti
 def add_to_playlist(
     session: Session, user: User, api: PlaylistApi, n: Notification, *, now: datetime | None = None
 ) -> str:
-    """Add the show's artist (their songs) to the playlist. Returns the message to show the listener."""
+    """Make this show's artist THE playlist: their songs replace whoever was there. Returns the message
+    to show the listener."""
     artist, key = artist_for(n), key_for(n)
     if not key:
         raise PlaylistError("This show has no artist name to add.")
@@ -179,12 +179,12 @@ def add_to_playlist(
     existing = entries_for(session, user)
     if any(e.key == key for e in existing):
         return f"{artist} is already in your playlist."
-    if len(existing) >= MAX_ARTISTS:
-        raise PlaylistError(f"Your playlist is full ({MAX_ARTISTS} artists). Remove one first.")
-    tracks = ALERT_TRACKS if n.kind == ALERT_KIND else SUGGESTION_TRACKS
-    uris = pick_tracks(api, artist, tracks)
+    uris = pick_tracks(api, artist, TRACKS)
     if not uris:
         raise PlaylistError(f"Spotify had no songs for {artist}.")
+    replaced = [(e.key, e.artist, list(e.uris)) for e in existing]
+    for e in existing:
+        session.delete(e)
     entry = PlaylistEntry(user_id=user.id, key=key, artist=artist[:160], uris=uris)
     session.add(entry)
     try:
@@ -195,12 +195,17 @@ def add_to_playlist(
     try:
         sync_playlist(session, user, api, now=now)
     except Exception:
-        # Keep the page truthful: it must not say "in your playlist" if Spotify never got the songs.
+        # Keep the page truthful: it must not say the new artist is in the playlist if Spotify never
+        # got the songs, and it must still show the artist whose songs Spotify still has.
         session.delete(entry)
+        session.add_all(PlaylistEntry(user_id=user.id, key=k, artist=a, uris=u) for k, a, u in replaced)
         session.commit()
         raise
     count = len(uris)
-    return f"Added {artist} to your playlist ({count} song{'s' if count != 1 else ''})."
+    songs = f"{count} song{'s' if count != 1 else ''}"
+    if replaced:
+        return f"Your playlist now has {songs} by {artist} (replaced {replaced[0][1]})."
+    return f"Your playlist now has {songs} by {artist}."
 
 
 def remove_from_playlist(

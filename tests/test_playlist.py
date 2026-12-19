@@ -12,7 +12,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from concerts import main, spotify
 from concerts.db import Event, Notification, PlaylistEntry, PlaylistRun, User
 from concerts.playlist import (
-    MAX_ARTISTS,
+    TRACKS,
     PlaylistError,
     add_to_playlist,
     artist_for,
@@ -179,19 +179,20 @@ def test_the_first_add_creates_one_private_playlist_and_records_it(session):
     n = suggestion(session, u, "Swae Lee")
     api = FakeApi(songs("Swae Lee"))
     msg = add_to_playlist(session, u, api, n, now=NOW)
-    assert msg == "Added Swae Lee to your playlist (1 song)."
-    assert len(api.created) == 1 and api.replaced == [("pl1", ["spotify:track:Swae Lee:Song0"])]
+    assert msg == "Your playlist now has 3 songs by Swae Lee."
+    assert len(api.created) == 1 and api.replaced == [
+        ("pl1", [f"spotify:track:Swae Lee:Song{i}" for i in range(3)])
+    ]
     run = session.query(PlaylistRun).one()
     assert run.spotify_playlist_id == "pl1" and run.url.endswith("/pl1") and run.user_id == u.id
     assert playlist_keys(session, u) == {"swae lee"}
 
 
-def test_artists_the_listener_already_plays_get_two_songs_and_new_ones_get_one(session):
+def test_an_artist_gets_several_songs_up_to_the_limit(session):
     u = make_user(session)
-    api = FakeApi({**songs("Ninajirachi"), **songs("Swae Lee")})
+    api = FakeApi(songs("Ninajirachi", n=15))
     add_to_playlist(session, u, api, alert(session, u, "Ninajirachi"), now=NOW)
-    add_to_playlist(session, u, api, suggestion(session, u, "Swae Lee"), now=NOW)
-    assert [len(uris) for _, uris in chosen(session, u)] == [2, 1]
+    assert [len(uris) for _, uris in chosen(session, u)] == [TRACKS]
 
 
 def test_later_adds_update_the_same_playlist_and_never_create_another(session):
@@ -200,10 +201,8 @@ def test_later_adds_update_the_same_playlist_and_never_create_another(session):
     add_to_playlist(session, u, api, suggestion(session, u, "A"), now=NOW)
     add_to_playlist(session, u, api, suggestion(session, u, "B"), now=NOW)
     assert len(api.created) == 1 and session.query(PlaylistRun).count() == 1
-    assert api.replaced[-1] == (
-        "pl1",
-        ["spotify:track:A:Song0", "spotify:track:B:Song0"],
-    )  # whole list, in order
+    assert api.replaced[-1] == ("pl1", [f"spotify:track:B:Song{i}" for i in range(3)])  # B replaced A
+    assert playlist_keys(session, u) == {"b"}
     assert api.descriptions[0][0] == "pl1"
 
 
@@ -216,17 +215,17 @@ def test_adding_the_same_artist_again_does_nothing(session):
     assert len(api.searches) == 1 and len(api.replaced) == 1 and session.query(PlaylistEntry).count() == 1
 
 
-def test_removing_takes_the_songs_out_and_keeps_the_playlist(session):
+def test_choosing_another_artist_replaces_the_first_and_pressing_it_again_empties_the_playlist(session):
     u = make_user(session)
     api = FakeApi(songs("A", "B"))
     a, b = suggestion(session, u, "A"), suggestion(session, u, "B")
     add_to_playlist(session, u, api, a, now=NOW)
-    add_to_playlist(session, u, api, b, now=NOW)
-    assert remove_from_playlist(session, u, api, a, now=NOW) == "Removed A from your playlist."
-    assert api.replaced[-1] == ("pl1", ["spotify:track:B:Song0"]) and len(api.created) == 1
-    assert remove_from_playlist(session, u, api, a, now=NOW) == "A is not in your playlist."
-    remove_from_playlist(session, u, api, b, now=NOW)
-    assert api.replaced[-1] == ("pl1", [])  # an empty playlist stays; the app cannot delete it
+    assert add_to_playlist(session, u, api, b, now=NOW) == "Your playlist now has 3 songs by B (replaced A)."
+    assert (
+        remove_from_playlist(session, u, api, a, now=NOW) == "A is not in your playlist."
+    )  # no longer in it
+    assert remove_from_playlist(session, u, api, b, now=NOW) == "Removed B from your playlist."
+    assert api.replaced[-1] == ("pl1", []) and len(api.created) == 1  # an empty playlist stays
     assert playlist_keys(session, u) == set()
 
 
@@ -248,17 +247,6 @@ def test_an_artist_spotify_has_no_songs_for_is_not_added(session):
     assert api.created == [] and session.query(PlaylistEntry).count() == 0
 
 
-def test_the_playlist_has_a_size_limit(session):
-    u = make_user(session)
-    names = [f"Act{i}" for i in range(MAX_ARTISTS + 1)]
-    api = FakeApi(songs(*names))
-    for name in names[:MAX_ARTISTS]:
-        add_to_playlist(session, u, api, suggestion(session, u, name), now=NOW)
-    with pytest.raises(PlaylistError, match="is full"):
-        add_to_playlist(session, u, api, suggestion(session, u, names[-1]), now=NOW)
-    assert len(api.replaced[-1][1]) <= 100 and session.query(PlaylistEntry).count() == MAX_ARTISTS
-
-
 # ---- failures: the page must never claim something Spotify did not do ----
 
 
@@ -270,7 +258,7 @@ def test_a_deleted_playlist_falls_back_to_a_fresh_one(session):
     add_to_playlist(session, u, api, suggestion(session, u, "B"), now=NOW)
     newest = session.query(PlaylistRun).order_by(PlaylistRun.id.desc()).first()
     assert newest.spotify_playlist_id == "pl2" and session.query(PlaylistRun).count() == 2
-    assert api.replaced[-1] == ("pl2", ["spotify:track:A:Song0", "spotify:track:B:Song0"])  # nothing was lost
+    assert api.replaced[-1] == ("pl2", [f"spotify:track:B:Song{i}" for i in range(3)])  # nothing was lost
 
 
 @pytest.mark.parametrize("status", [429, 500, 502, None])
@@ -461,7 +449,7 @@ def test_the_message_is_kept_for_the_show_that_was_pressed(session):
     n = suggestion(session, u, "Swae Lee")
     c = client_for(session, FakeApi(songs("Swae Lee")), u.id)
     press(c, n)
-    assert flash_of(c) == (n.id, "Added Swae Lee to your playlist (1 song).")
+    assert flash_of(c) == (n.id, "Your playlist now has 3 songs by Swae Lee.")
 
 
 def test_pressing_it_again_removes_the_artist(session):
@@ -566,11 +554,12 @@ def test_the_csrf_token_is_escaped_in_the_button(session):
 
 
 def test_the_header_links_to_the_playlist_only_when_there_is_one():
-    assert render_playlist_bar(None, 3) == "" and render_playlist_bar("https://open.spotify.com/p/x", 0) == ""
-    bar = render_playlist_bar("https://open.spotify.com/p/x", 2)
-    assert 'href="https://open.spotify.com/p/x"' in bar and "2 artists" in bar
-    assert "1 artist)" in render_playlist_bar("https://open.spotify.com/p/x", 1)
-    assert render_playlist_bar("javascript:alert(1)", 2) == ""  # only http(s) links are ever emitted
+    assert (
+        render_playlist_bar(None, "A") == "" and render_playlist_bar("https://open.spotify.com/p/x", "") == ""
+    )
+    bar = render_playlist_bar("https://open.spotify.com/p/x", "A <b>")
+    assert 'href="https://open.spotify.com/p/x"' in bar and "Your playlist: A &lt;b&gt;" in bar
+    assert render_playlist_bar("javascript:alert(1)", "A") == ""  # only http(s) links are ever emitted
 
 
 def test_the_dashboard_state_reads_the_database_only(session):
@@ -579,7 +568,7 @@ def test_the_dashboard_state_reads_the_database_only(session):
     add_to_playlist(session, u, api, suggestion(session, u, "A"), now=NOW)
     searches = len(api.searches)
     keys, bar = main.playlist_state(session, u)
-    assert keys == {"a"} and "1 artist" in bar and len(api.searches) == searches
+    assert keys == {"a"} and "Your playlist: A" in bar and len(api.searches) == searches
 
 
 def test_end_to_end_press_then_dashboard_shows_state_message_and_link_once(session, monkeypatch):
@@ -603,14 +592,14 @@ def test_end_to_end_press_then_dashboard_shows_state_message_and_link_once(sessi
     c = client_for(session, FakeApi(songs("Swae Lee")), u.id)
 
     before = c.get("/dashboard").text
-    assert "+ Playlist" in before and "✓ In playlist" not in before and "Your playlist (" not in before
+    assert "+ Playlist" in before and "✓ In playlist" not in before and "Your playlist:" not in before
 
     press(c, n)
     after = c.get("/dashboard").text
-    assert "✓ In playlist" in after and "Added Swae Lee to your playlist (1 song)." in after
-    assert "Your playlist (1 artist)" in after and 'href="https://open.spotify.com/playlist/pl1"' in after
+    assert "✓ In playlist" in after and "Your playlist now has 3 songs by Swae Lee." in after
+    assert "Your playlist: Swae Lee" in after and 'href="https://open.spotify.com/playlist/pl1"' in after
     again = c.get("/dashboard").text
-    assert "Added Swae Lee" not in again and "✓ In playlist" in again  # the message is shown once
+    assert "Your playlist now has" not in again and "✓ In playlist" in again  # the message is shown once
 
     press(c, n, "remove")
     assert "+ Playlist" in c.get("/dashboard").text
@@ -627,30 +616,22 @@ def test_an_artist_whose_show_has_passed_is_dropped_so_it_cannot_get_stuck(sessi
     later = NOW + timedelta(days=30)  # the Past Act show (day 3) is over; New Act's (day 40) is not
     add_to_playlist(session, u, api, suggestion(session, u, "New Act", days=40), now=later)
     assert playlist_keys(session, u) == {"new act"}
-    assert api.replaced[-1] == ("pl1", ["spotify:track:New Act:Song0"])  # and Spotify no longer has it
-
-
-def test_stale_artists_do_not_count_against_the_size_limit(session):
-    u = make_user(session)
-    names = [f"Old{i}" for i in range(MAX_ARTISTS)]
-    api = FakeApi(songs(*names, "Fresh"))
-    for name in names:
-        add_to_playlist(session, u, api, suggestion(session, u, name, days=2), now=NOW)
-    later = NOW + timedelta(days=10)
-    add_to_playlist(session, u, api, suggestion(session, u, "Fresh", days=20), now=later)  # no "is full"
-    assert playlist_keys(session, u) == {"fresh"}
+    assert api.replaced[-1] == (
+        "pl1",
+        [f"spotify:track:New Act:Song{i}" for i in range(3)],
+    )  # and Spotify no longer has it
 
 
 def test_a_rejected_suggestion_is_pruned_but_a_live_one_is_kept(session):
     u = make_user(session)
     api = FakeApi(songs("A", "B"))
     a, b = suggestion(session, u, "A"), suggestion(session, u, "B")
-    add_to_playlist(session, u, api, a, now=NOW)
     add_to_playlist(session, u, api, b, now=NOW)
-    a.feedback = "rejected"
+    b.feedback = "rejected"
     session.commit()
-    assert prune_stale(session, u, now=NOW) == 1 and playlist_keys(session, u) == {"b"}
-    assert prune_stale(session, u, now=NOW) == 0  # idempotent
+    assert prune_stale(session, u, now=NOW) == 1 and playlist_keys(session, u) == set()
+    add_to_playlist(session, u, api, a, now=NOW)
+    assert prune_stale(session, u, now=NOW) == 0 and playlist_keys(session, u) == {"a"}  # live one kept
 
 
 def test_removing_the_last_artist_never_makes_an_empty_replacement_playlist(session):
@@ -681,3 +662,13 @@ def test_a_double_click_is_treated_as_already_added(session, monkeypatch):
     monkeypatch.setattr(pl, "prune_stale", lambda *a, **k: 0)
     assert add_to_playlist(session, u, api, n, now=NOW) == "A is already in your playlist."
     assert session.query(PlaylistEntry).count() == 1 and len(api.created) == 1
+
+
+def test_a_failed_replacement_keeps_the_artist_whose_songs_spotify_still_has(session):
+    u = make_user(session)
+    api = FakeApi(songs("A", "B"))
+    add_to_playlist(session, u, api, suggestion(session, u, "A"), now=NOW)
+    api.fail_replace_for, api.replace_status = {"pl1"}, 500
+    with pytest.raises(SpotifyApiError):
+        add_to_playlist(session, u, api, suggestion(session, u, "B"), now=NOW)
+    assert playlist_keys(session, u) == {"a"}
