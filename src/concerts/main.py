@@ -12,9 +12,18 @@ from .config import settings
 from .db import SessionLocal, User, init_db
 from .feedback import csrf_ok, new_csrf_token, set_feedback, upcoming_suggestions
 from .genres import with_genres
-from .profile import refresh_profile, top_artists_by_weight
+from .playlist import NothingToBuild, build_playlist, latest_playlist
+from .profile import access_token_for, refresh_profile, top_artists_by_weight
 from .security import encrypt
-from .views import render_alerts, render_dashboard, render_error, render_home, render_suggestions
+from .spotify import HttpPlaylistApi, SpotifyApiError
+from .views import (
+    render_alerts,
+    render_dashboard,
+    render_error,
+    render_home,
+    render_playlist_card,
+    render_suggestions,
+)
 
 log = logging.getLogger(__name__)
 
@@ -133,6 +142,60 @@ async def feedback(notification_id: int, request: Request, session=Depends(db)):
     return RedirectResponse("/dashboard", status_code=303)
 
 
+def playlist_section(session, user: User, request: Request) -> str:
+    """The playlist card. The one-time message about the last click is shown once, then dropped."""
+    flash = request.session.pop("flash", None)
+    try:
+        last = latest_playlist(session, user)
+        return render_playlist_card(last.url if last else None, last is not None, csrf_token(request), flash)
+    except Exception:
+        log.exception("loading playlist card failed")
+        session.rollback()
+        return ""
+
+
+def playlist_message(result) -> str:
+    verb = "Created" if result.created else "Updated"
+    msg = f"{verb} your playlist: {result.songs} songs from {result.artists} artists."
+    if result.missing:
+        shown = ", ".join(result.missing[:5]) + (" and more" if len(result.missing) > 5 else "")
+        msg += f" Spotify had no songs for: {shown}."
+    return msg
+
+
+def playlist_api_factory():
+    """Dependency returning the callable that builds a Spotify client from an access token.
+    Tests override it with a fake, so no test ever talks to Spotify."""
+    return HttpPlaylistApi
+
+
+@app.post("/playlist")
+async def playlist(request: Request, session=Depends(db), api_factory=Depends(playlist_api_factory)):
+    uid = request.session.get("user_id")
+    user = session.get(User, uid) if uid else None
+    if not user:
+        raise HTTPException(401, "Not signed in")
+    form = parse_qs((await request.body()).decode("utf-8", "replace"), max_num_fields=10)
+    if not csrf_ok(request.session.get("csrf"), (form.get("csrf") or [None])[0]):
+        raise HTTPException(403, "Bad form token")
+    try:
+        result = build_playlist(session, user, api_factory(access_token_for(user)))
+        request.session["flash"] = playlist_message(result)
+    except NothingToBuild as e:
+        request.session["flash"] = f"{e}."
+    except SpotifyApiError as e:
+        log.warning("playlist build failed for user %s: %s", user.id, e)
+        session.rollback()
+        request.session["flash"] = (
+            "Spotify refused the request, so the playlist was not updated. Try again later."
+        )
+    except Exception:
+        log.exception("playlist build crashed for user %s", user.id)
+        session.rollback()
+        request.session["flash"] = "Something went wrong building the playlist."
+    return RedirectResponse("/dashboard", status_code=303)
+
+
 @app.get("/dashboard", response_class=HTMLResponse)
 def dashboard(request: Request, session=Depends(db)):
     uid = request.session.get("user_id")
@@ -156,4 +219,5 @@ def dashboard(request: Request, session=Depends(db)):
         genres=list(profile["genres"].items())[:10],
         genre_note=not profile["has_genres"],
         artist_count=len(profile["artists"]),
+        playlist_html=playlist_section(session, user, request),
     )
