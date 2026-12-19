@@ -175,6 +175,27 @@ def render_alerts(alerts: Iterable[Notification], *, credit: bool = True) -> str
     return f'<ul class="shows">{"".join(items)}</ul>' + tail
 
 
+def render_playlist_card(url: str | None, has_playlist: bool, csrf: str, flash: str | None = None) -> str:
+    """The playlist card: a message about the last action, a link to the playlist, and one button."""
+    safe = _safe_url(url)
+    link = (
+        f'<a class="btn primary" href="{escape(safe, quote=True)}" rel="noopener">Open in Spotify</a> '
+        if safe
+        else ""
+    )
+    label = "Update playlist" if has_playlist else "Create playlist"
+    note = f'<p class="note" role="status">{escape(flash)}</p>' if flash else ""
+    return (
+        '<section class="card"><h2>Your playlist</h2>'
+        '<p class="lede">A private Spotify playlist with songs by the artists playing near you: '
+        "your shows first, then your suggestions.</p>"
+        f'<div class="row">{link}'
+        '<form class="fb" method="post" action="/playlist">'
+        f'<input type="hidden" name="csrf" value="{escape(csrf, quote=True)}">'
+        f'<button type="submit">{label}</button></form></div>{note}</section>'
+    )
+
+
 def render_dashboard(
     *,
     name: str,
@@ -184,6 +205,7 @@ def render_dashboard(
     genres: list[tuple[str, float]],
     genre_note: bool,
     artist_count: int,
+    playlist_html: str = "",
 ) -> str:
     artist_chips = "".join(
         f"<li>{escape(a['name'])}{' ★' if a['followed'] else ''}"
@@ -207,6 +229,7 @@ def render_dashboard(
         '<section class="card"><h2>You might like</h2>'
         '<p class="lede">Artists playing nearby that you do not listen to yet.</p>'
         f"{suggestions_html}</section>"
+        f"{playlist_html}"
         '<section class="card"><h2>Your listening</h2>'
         f'<ul class="chips">{artist_chips}</ul>'
         f'<h2 style="margin-top:16px">Top genres</h2><ul class="chips">{genre_chips}</ul>{note}</section>'
