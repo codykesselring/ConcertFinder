@@ -13,7 +13,7 @@ def alert(**ev):
         url="https://tix.example/1?utm_source=jambase",
         **ev,
     )
-    return SimpleNamespace(event=event, reason="Band (headliner)")
+    return SimpleNamespace(id=1, event=event, reason="Band (headliner)")
 
 
 def test_attribution_is_always_shown_even_when_empty():
