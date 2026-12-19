@@ -19,9 +19,11 @@ from datetime import datetime
 from typing import Protocol
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .db import Notification, PlaylistEntry, PlaylistRun, User
+from .alerts import _start_of_today
+from .db import Event, Notification, PlaylistEntry, PlaylistRun, User
 from .profile import normalize_name
 from .spotify import SpotifyApiError
 
@@ -72,6 +74,33 @@ def entries_for(session: Session, user: User) -> list[PlaylistEntry]:
 
 def playlist_keys(session: Session, user: User) -> set[str]:
     return {e.key for e in entries_for(session, user)}
+
+
+def prune_stale(session: Session, user: User, *, now: datetime | None = None) -> int:
+    """Drop entries whose artist has no upcoming show left (the show passed, or the suggestion was
+    rejected). Without this they could never be removed, since only a visible show has a button, and
+    they would count against the size limit forever. Runs just before a change that syncs Spotify
+    anyway, so the page itself never needs a network call."""
+    now = now or datetime.now()
+    live: set[str] = set()
+    rows = session.scalars(
+        select(Notification)
+        .join(Event, Event.id == Notification.event_id)
+        .where(
+            Notification.user_id == user.id,
+            Notification.kind.in_([ALERT_KIND, SUGGESTION_KIND]),
+            Event.starts_at >= _start_of_today(now),
+            (Notification.feedback.is_(None)) | (Notification.feedback != "rejected"),
+        )
+    )
+    for n in rows:
+        live.add(key_for(n))
+    stale = [e for e in entries_for(session, user) if e.key not in live]
+    for e in stale:
+        session.delete(e)
+    if stale:
+        session.commit()
+    return len(stale)
 
 
 def pick_tracks(api: PlaylistApi, artist: str, count: int) -> list[str]:
@@ -128,6 +157,8 @@ def sync_playlist(session: Session, user: User, api: PlaylistApi, *, now: dateti
             except SpotifyApiError as e:
                 log.warning("could not update the playlist description: %s", e)
     if last is None:
+        if not uris:
+            return  # the old playlist is gone and nothing is chosen: do not make an empty one
         made = api.create_playlist(PLAYLIST_NAME, description)
         url = (made.get("external_urls") or {}).get("spotify")
         # Record it BEFORE filling it: if filling fails, the next press reuses this playlist instead
@@ -144,6 +175,7 @@ def add_to_playlist(
     artist, key = artist_for(n), key_for(n)
     if not key:
         raise PlaylistError("This show has no artist name to add.")
+    prune_stale(session, user, now=now)
     existing = entries_for(session, user)
     if any(e.key == key for e in existing):
         return f"{artist} is already in your playlist."
@@ -155,7 +187,11 @@ def add_to_playlist(
         raise PlaylistError(f"Spotify had no songs for {artist}.")
     entry = PlaylistEntry(user_id=user.id, key=key, artist=artist[:160], uris=uris)
     session.add(entry)
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError:  # a double click: the other request already added this artist
+        session.rollback()
+        return f"{artist} is already in your playlist."
     try:
         sync_playlist(session, user, api, now=now)
     except Exception:
@@ -171,6 +207,7 @@ def remove_from_playlist(
     session: Session, user: User, api: PlaylistApi, n: Notification, *, now: datetime | None = None
 ) -> str:
     key, artist = key_for(n), artist_for(n)
+    prune_stale(session, user, now=now)
     entry = session.scalars(
         select(PlaylistEntry).where(PlaylistEntry.user_id == user.id, PlaylistEntry.key == key)
     ).first()

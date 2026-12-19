@@ -110,7 +110,14 @@ def callback(request: Request, code: str = "", state: str = "", session=Depends(
 
 
 def shows_section(
-    session, user: User, profile: dict, *, credit: bool = True, csrf: str = "", in_playlist=None, flash=None
+    session,
+    user: User,
+    profile: dict,
+    *,
+    credit: bool = True,
+    csrf: str = "",
+    in_playlist: set[str] | None = None,
+    flash: tuple[int, str] | None = None,
 ) -> str:
     """HTML for the user's show alerts. DB-only (events were synced earlier); a failure here must
     never take down the rest of the dashboard, so it degrades to a notice."""
@@ -133,7 +140,13 @@ def csrf_token(request: Request) -> str:
 
 
 def suggestions_section(
-    session, user: User, csrf: str, *, credit: bool = True, in_playlist=None, flash=None
+    session,
+    user: User,
+    csrf: str,
+    *,
+    credit: bool = True,
+    in_playlist: set[str] | None = None,
+    flash: tuple[int, str] | None = None,
 ) -> str:
     """Discovery picks written by the weekly run. DB-only; degrades to a notice like the alerts."""
     try:

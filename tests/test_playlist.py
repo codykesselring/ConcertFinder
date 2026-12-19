@@ -19,6 +19,7 @@ from concerts.playlist import (
     key_for,
     pick_tracks,
     playlist_keys,
+    prune_stale,
     remove_from_playlist,
     sync_playlist,
 )
@@ -613,3 +614,70 @@ def test_end_to_end_press_then_dashboard_shows_state_message_and_link_once(sessi
 
     press(c, n, "remove")
     assert "+ Playlist" in c.get("/dashboard").text
+
+
+# ---- review fixes ----
+
+
+def test_an_artist_whose_show_has_passed_is_dropped_so_it_cannot_get_stuck(session):
+    u = make_user(session)
+    api = FakeApi(songs("Past Act", "New Act"))
+    past = suggestion(session, u, "Past Act", days=3)
+    add_to_playlist(session, u, api, past, now=NOW)
+    later = NOW + timedelta(days=30)  # the Past Act show (day 3) is over; New Act's (day 40) is not
+    add_to_playlist(session, u, api, suggestion(session, u, "New Act", days=40), now=later)
+    assert playlist_keys(session, u) == {"new act"}
+    assert api.replaced[-1] == ("pl1", ["spotify:track:New Act:Song0"])  # and Spotify no longer has it
+
+
+def test_stale_artists_do_not_count_against_the_size_limit(session):
+    u = make_user(session)
+    names = [f"Old{i}" for i in range(MAX_ARTISTS)]
+    api = FakeApi(songs(*names, "Fresh"))
+    for name in names:
+        add_to_playlist(session, u, api, suggestion(session, u, name, days=2), now=NOW)
+    later = NOW + timedelta(days=10)
+    add_to_playlist(session, u, api, suggestion(session, u, "Fresh", days=20), now=later)  # no "is full"
+    assert playlist_keys(session, u) == {"fresh"}
+
+
+def test_a_rejected_suggestion_is_pruned_but_a_live_one_is_kept(session):
+    u = make_user(session)
+    api = FakeApi(songs("A", "B"))
+    a, b = suggestion(session, u, "A"), suggestion(session, u, "B")
+    add_to_playlist(session, u, api, a, now=NOW)
+    add_to_playlist(session, u, api, b, now=NOW)
+    a.feedback = "rejected"
+    session.commit()
+    assert prune_stale(session, u, now=NOW) == 1 and playlist_keys(session, u) == {"b"}
+    assert prune_stale(session, u, now=NOW) == 0  # idempotent
+
+
+def test_removing_the_last_artist_never_makes_an_empty_replacement_playlist(session):
+    u = make_user(session)
+    api = FakeApi(songs("A"))
+    a = suggestion(session, u, "A")
+    add_to_playlist(session, u, api, a, now=NOW)
+    api.fail_replace_for, api.replace_status = {"pl1"}, 404  # the playlist was deleted in Spotify
+    remove_from_playlist(session, u, api, a, now=NOW)
+    assert len(api.created) == 1 and playlist_keys(session, u) == set()
+
+
+def test_a_double_click_is_treated_as_already_added(session, monkeypatch):
+    import concerts.playlist as pl
+
+    u = make_user(session)
+    api = FakeApi(songs("A"))
+    n = suggestion(session, u, "A")
+    add_to_playlist(session, u, api, n, now=NOW)
+    real = pl.entries_for
+    calls = {"n": 0}
+
+    def stale_view(session, user):  # the second request read the list before the first one committed
+        calls["n"] += 1
+        return [] if calls["n"] == 1 else real(session, user)
+
+    monkeypatch.setattr(pl, "entries_for", stale_view)
+    monkeypatch.setattr(pl, "prune_stale", lambda *a, **k: 0)
+    assert add_to_playlist(session, u, api, n, now=NOW) == "A is already in your playlist."
+    assert session.query(PlaylistEntry).count() == 1 and len(api.created) == 1
