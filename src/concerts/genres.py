@@ -311,10 +311,12 @@ def main(
     *,
     client=None,
     fallback_client=None,
+    llm_client=None,
     session_factory=None,
 ) -> int:
-    """`client` / `fallback_client` override the real providers (tests). Default: Wikidata, then
-    MusicBrainz for the artists Wikidata could not label."""
+    """`client` / `fallback_client` / `llm_client` override the real providers (tests). Default:
+    Wikidata, then MusicBrainz for what Wikidata could not label, then a model's best guess for the
+    small acts neither knows."""
     ap = argparse.ArgumentParser(description="Fill genre cache for artists Spotify gave no genres for")
     ap.add_argument(
         "--dry-run", action="store_true", help="report what would be looked up; no network or writes"
@@ -332,6 +334,7 @@ def main(
         action="store_true",
         help="look up artists again even if this provider recently found nothing",
     )
+    ap.add_argument("--no-llm", action="store_true", help="skip the model's guesses for unlabelled artists")
     args = ap.parse_args(argv)
     limit = (60 if args.musicbrainz else 1000) if args.max is None else args.max
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -380,6 +383,17 @@ def main(
                     max_lookups=FALLBACK_LOOKUPS,
                     retry_misses=args.retry_misses,
                 )
+        guessed = None
+        if not args.musicbrainz and not res.stopped_early and not args.no_llm:
+            from .genre_guess import guess_genres  # local import: it needs the taxonomy and ranker
+            from .llm import ClaudeCliClient
+
+            if llm_client is None and client is None and not args.dry_run:
+                llm_client = ClaudeCliClient()
+            labelled = genre_map(session, list(wanted))
+            left = [(n, k) for k, n in wanted.items() if k not in labelled]
+            if left:
+                guessed = guess_genres(session, left, None if args.dry_run else llm_client)
     print(
         f"{'DRY RUN: ' if args.dry_run else ''}{res.wanted} artists lack genres: "
         f"{res.already_cached} cached, {res.looked_up} looked up "
@@ -394,6 +408,16 @@ def main(
         )
         if fallback.stopped_early:  # a backup source being throttled is a warning, not a failed stage
             print(f"MusicBrainz stopped early (the next run continues): {fallback.stopped_early}")
+    if guessed and guessed.asked:
+        if guessed.error:  # a missing CLI or a failed call is a warning: the next run tries again
+            print(f"Model genre guesses failed (the next run retries): {guessed.error}")
+        elif llm_client is not None and not args.dry_run:
+            print(
+                f"Model guesses: {guessed.asked} asked, {guessed.labelled} labelled, "
+                f"{guessed.unknown} unknown"
+            )
+        else:
+            print(f"{guessed.asked} artists would be sent for model guesses")
     if res.stopped_early:
         print(f"Stopped early: {res.stopped_early}")
         return 1
