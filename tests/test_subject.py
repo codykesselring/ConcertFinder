@@ -129,10 +129,14 @@ def test_an_old_database_gains_the_column_without_losing_rows():
     with engine.begin() as c:
         c.execute(text("CREATE TABLE notifications (id INTEGER PRIMARY KEY, reason TEXT)"))
         c.execute(text("INSERT INTO notifications (id, reason) VALUES (1, 'kept')"))
-    assert add_missing_columns(engine) == ["notifications.subject"]
+    assert add_missing_columns(engine) == ["notifications.subject", "notifications.similar"]
     assert add_missing_columns(engine) == []  # idempotent
     with engine.connect() as c:
-        assert c.execute(text("SELECT reason, subject FROM notifications")).one() == ("kept", None)
+        assert c.execute(text("SELECT reason, subject, similar FROM notifications")).one() == (
+            "kept",
+            None,
+            None,
+        )
 
 
 def test_missing_tables_are_left_to_create_all():

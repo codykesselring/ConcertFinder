@@ -71,6 +71,7 @@ ul.preview .tag{margin-left:8px;font-size:.78rem;color:var(--muted);background:v
 border-radius:99px;padding:1px 9px}
 ul.preview .where{display:block;color:var(--muted);font-size:.86rem}
 ul.preview .why{display:block;font-size:.92rem}
+ul.preview .sim,.sim{display:block;color:var(--muted);font-size:.86rem;margin-top:2px}
 ul.bars{list-style:none;margin:6px 0 0;padding:0}
 ul.bars li{display:grid;grid-template-columns:150px 1fr 44px;gap:10px;align-items:center;padding:4px 0;
 font-size:.92rem}
@@ -160,6 +161,7 @@ def render_suggestions(items: Iterable[Notification], csrf: str, *, credit: bool
             for value, label, title in (("liked", "👍", "Good suggestion"), ("rejected", "👎", "Not for me"))
         )
         why = f'<div class="why">{escape(n.reason)}</div>' if n.reason else ""
+        why += _similar_line(n.similar)
         # The suggestion may be about a support act: name that artist, and say who headlines.
         subject = n.subject or e.artist_name
         bill = (
@@ -180,6 +182,14 @@ def render_suggestions(items: Iterable[Notification], csrf: str, *, credit: bool
         '<p class="note">Suggested by an AI model from your listening and the local listings. Where it '
         "says the sound is unverified, it is a genre match only.</p>" + (ATTRIBUTION if credit else "")
     )
+
+
+def _similar_line(similar: object) -> str:
+    """'Sounds like artists you play: A, B' (stored names come from the listener's own artists)."""
+    names = [s for s in similar if isinstance(s, str) and s] if isinstance(similar, list) else []
+    if not names:
+        return ""
+    return f'<div class="sim">Sounds like artists you play: {escape(", ".join(names[:3]))}</div>'
 
 
 def render_alerts(alerts: Iterable[Notification], *, credit: bool = True) -> str:
@@ -248,7 +258,7 @@ def _preview_row(t: Target) -> str:
         f'value="{escape(t.key, quote=True)}" checked> <span class="txt">'
         f'<span class="who">{escape(t.artist)}</span> <span class="tag">{tag}</span>'
         f'<span class="where">{escape(where)}</span>'
-        f'<span class="why">{escape(t.reason)}</span></span></label></li>'
+        f'<span class="why">{escape(t.reason)}</span>{_similar_line(t.similar)}</span></label></li>'
     )
 
 

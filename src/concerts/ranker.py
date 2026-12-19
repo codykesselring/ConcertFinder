@@ -18,21 +18,25 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from pydantic import BaseModel, Field, ValidationError
 
 from .discovery import Candidate
 from .llm import LlmClient, LlmError
-from .taxonomy import artists_outside_top_taste, label_for, taste_summary
+from .profile import normalize_name
+from .taxonomy import artists_outside_top_taste, buckets_for, label_for, taste_summary
 
-PROMPT_VERSION = "discovery_v2"  # v2: the model also sees the broad taste split (see prompts/)
+PROMPT_VERSION = (
+    "discovery_v3"  # v2: broad taste split; v3: each pick names similar artists the listener plays
+)
 TASTE_SHOWN = 8
 OTHER_ARTISTS_SHOWN = 8
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 MAX_REASON_CHARS = 160
 MAX_EXPLORE_PICKS = 2
+MAX_SIMILAR = 3
 TOP_ARTISTS_SHOWN = 15
 TOP_GENRES_SHOWN = 10
 
@@ -48,8 +52,13 @@ SCHEMA: dict = {
                     "event_id": {"type": "integer"},
                     "score": {"type": "number", "minimum": 0, "maximum": 1},
                     "reason": {"type": "string", "maxLength": 200},
+                    "similar_to": {
+                        "type": "array",
+                        "maxItems": 3,
+                        "items": {"type": "string", "maxLength": 60},
+                    },
                 },
-                "required": ["event_id", "score", "reason"],
+                "required": ["event_id", "score", "reason", "similar_to"],
                 "additionalProperties": False,
             },
         }
@@ -67,6 +76,7 @@ class _Pick(BaseModel):
     event_id: int
     score: float = Field(ge=0, le=1)
     reason: str = Field(min_length=1, max_length=200)
+    similar_to: list[str] = Field(default_factory=list, max_length=10)  # lenient; trimmed in validation
 
 
 class _Picks(BaseModel):
@@ -78,6 +88,7 @@ class RankedPick:
     event_id: int
     score: float  # 0-1
     reason: str
+    similar: list[str] = field(default_factory=list)  # artists the listener plays that this one resembles
 
 
 @dataclass
@@ -134,6 +145,39 @@ def listener_block(profile: dict, max_picks: int) -> dict:
     }
 
 
+def shown_artists(profile: dict) -> dict[str, str]:
+    """{normalized name: display name} for exactly the listener artists the model is shown. A
+    `similar_to` entry is only accepted if it is one of these, so the model cannot invent artists."""
+    block = listener_block(profile, 0)
+    return {
+        normalize_name(n): n for n in block["top_artists"] + block["also_listens_to"] if normalize_name(n)
+    }
+
+
+def clean_similar(names: list[str], allowed: dict[str, str] | None) -> list[str]:
+    """Keep only artists from the listener's shown list (canonical spelling), unique, at most 3."""
+    out: list[str] = []
+    for name in names:
+        shown = (allowed or {}).get(normalize_name(clean_text(name, 60)))
+        if shown and shown not in out:
+            out.append(shown)
+    return out[:MAX_SIMILAR]
+
+
+def similar_by_genre(profile: dict, cand: Candidate, n: int = 2) -> list[str]:
+    """Code-only fallback: the listener's most-played artists that share the candidate's broad genres."""
+    wanted = set(cand.matched_buckets) or set(cand.genres)
+    artists = sorted(profile.get("artists", {}).values(), key=lambda a: -a["weight"])
+    out: list[str] = []
+    for a in artists:
+        buckets = {b for g in a.get("genres", []) for b in buckets_for(g)}
+        if buckets & wanted and normalize_name(a["name"]) != normalize_name(cand.artist):
+            out.append(clean_text(a["name"], 60))
+        if len(out) == n:
+            break
+    return out
+
+
 def candidate_block(c: Candidate) -> dict:
     return {
         "event_id": c.event_id,
@@ -163,7 +207,9 @@ def fingerprint(prompt_hash: str, message: str) -> str:
     return hashlib.sha256((prompt_hash + message).encode()).hexdigest()[:16]
 
 
-def validate_picks(data: dict, candidates: list[Candidate], limit: int) -> list[RankedPick]:
+def validate_picks(
+    data: dict, candidates: list[Candidate], limit: int, allowed: dict[str, str] | None = None
+) -> list[RankedPick]:
     """Keep only picks that are well-formed, offered, unique and within the explore quota."""
     try:
         parsed = _Picks.model_validate(data)
@@ -183,7 +229,7 @@ def validate_picks(data: dict, candidates: list[Candidate], limit: int) -> list[
                 continue
             explore_used += 1
         seen.add(p.event_id)
-        out.append(RankedPick(p.event_id, round(p.score, 3), reason))
+        out.append(RankedPick(p.event_id, round(p.score, 3), reason, clean_similar(p.similar_to, allowed)))
         if len(out) == limit:
             break
     if not out:
@@ -195,7 +241,7 @@ def _pretty(bucket: str) -> str:
     return bucket.replace("-and-", " & ").replace("-", " ")
 
 
-def fallback_picks(candidates: list[Candidate], limit: int) -> list[RankedPick]:
+def fallback_picks(candidates: list[Candidate], limit: int, profile: dict | None = None) -> list[RankedPick]:
     """Deterministic ranking with a templated reason, used when the LLM is unavailable."""
     scored = [c for c in candidates if not c.explore and c.score > 0]
     scored.sort(key=lambda c: (-c.score, c.starts_at, c.event_id))
@@ -204,6 +250,7 @@ def fallback_picks(candidates: list[Candidate], limit: int) -> list[RankedPick]:
             c.event_id,
             c.score,
             "Matches your " + ", ".join(_pretty(b) for b in c.matched_buckets[:2]) + " listening.",
+            similar_by_genre(profile, c) if profile else [],
         )
         for c in scored[:limit]
     ]
@@ -232,14 +279,14 @@ def rank(
         base.note = "no candidates"
         return base
     if client is None:
-        base.picks, base.note = fallback_picks(candidates, max_picks), "LLM disabled"
+        base.picks, base.note = fallback_picks(candidates, max_picks, profile), "LLM disabled"
         return base
 
     problems: list[str] = []
     for _ in range(attempts):
         try:
             result = client.complete_json(system, message, SCHEMA, timeout=timeout)
-            base.picks = validate_picks(result.data, candidates, max_picks)
+            base.picks = validate_picks(result.data, candidates, max_picks, shown_artists(profile))
         except (LlmError, RankError) as e:
             problems.append(str(e))
             continue
@@ -248,6 +295,6 @@ def rank(
         base.duration_ms = result.duration_ms
         base.note = "; ".join(problems) or None
         return base
-    base.picks = fallback_picks(candidates, max_picks)
+    base.picks = fallback_picks(candidates, max_picks, profile)
     base.note = "LLM failed, used fallback: " + "; ".join(problems)
     return base
