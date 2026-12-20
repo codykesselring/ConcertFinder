@@ -311,6 +311,7 @@ def main(
     *,
     client=None,
     fallback_client=None,
+    itunes_client=None,
     llm_client=None,
     session_factory=None,
 ) -> int:
@@ -383,6 +384,26 @@ def main(
                     max_lookups=FALLBACK_LOOKUPS,
                     retry_misses=args.retry_misses,
                 )
+        itunes = None
+        if (
+            live is not None
+            and (client is None or itunes_client is not None)
+            and not args.musicbrainz
+            and not res.stopped_early
+        ):
+            # Apple's catalogue (free, no key) knows many small acts the other two do not.
+            from .itunes import ItunesClient  # local import: itunes.py imports this module
+
+            labelled = genre_map(session, list(wanted))
+            left = [(n, k) for k, n in wanted.items() if k not in labelled]
+            if left:
+                itunes = enrich(
+                    session,
+                    left,
+                    itunes_client or ItunesClient(),
+                    max_lookups=FALLBACK_LOOKUPS,
+                    retry_misses=args.retry_misses,
+                )
         guessed = None
         if not args.musicbrainz and not res.stopped_early and not args.no_llm:
             from .genre_guess import guess_genres  # local import: it needs the taxonomy and ranker
@@ -408,6 +429,14 @@ def main(
         )
         if fallback.stopped_early:  # a backup source being throttled is a warning, not a failed stage
             print(f"MusicBrainz stopped early (the next run continues): {fallback.stopped_early}")
+    if itunes:
+        print(
+            f"iTunes: {itunes.wanted} still unlabelled, {itunes.looked_up} looked up "
+            f"({itunes.matched} matched, {itunes.no_match} no match, {itunes.ambiguous} ambiguous), "
+            f"{itunes.deferred} deferred"
+        )
+        if itunes.stopped_early:
+            print(f"iTunes stopped early (the next run continues): {itunes.stopped_early}")
     if guessed and guessed.asked:
         if guessed.error:  # a missing CLI or a failed call is a warning: the next run tries again
             print(f"Model genre guesses failed (the next run retries): {guessed.error}")
